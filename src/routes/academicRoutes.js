@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const academicController = require('../controllers/academicController');
+const facultyAchievementsController = require('../controllers/facultyAchievementsController');
 const verifyToken = require('../middleware/auth');
 
 // HOD & Department Endpoints
@@ -23,6 +24,38 @@ router.get('/faculty-subjects/:faculty_id', verifyToken, academicController.getF
 router.get('/faculty-subject-roster', verifyToken, academicController.getFacultySubjectRoster);
 router.post('/faculty-attendance', verifyToken, academicController.submitFacultyAttendance);
 router.post('/faculty-ia-marks', verifyToken, academicController.submitFacultyIaMarks);
+
+// Faculty Achievements & Professional Portfolio (All 7 dynamic pill tabs)
+router.get('/faculty-achievements', facultyAchievementsController.getFacultyAchievements);
+router.get('/faculty-achievements/:faculty_id', facultyAchievementsController.getFacultyAchievements);
+
+// 1. Publications
+router.post('/faculty-achievements/publications', facultyAchievementsController.addPublication);
+router.delete('/faculty-achievements/publications/:id', facultyAchievementsController.deletePublication);
+
+// 2. Patents
+router.post('/faculty-achievements/patents', facultyAchievementsController.addPatent);
+router.delete('/faculty-achievements/patents/:id', facultyAchievementsController.deletePatent);
+
+// 3. Funding
+router.post('/faculty-achievements/funding', facultyAchievementsController.addFunding);
+router.delete('/faculty-achievements/funding/:id', facultyAchievementsController.deleteFunding);
+
+// 4. Research
+router.post('/faculty-achievements/research', facultyAchievementsController.addResearch);
+router.delete('/faculty-achievements/research/:id', facultyAchievementsController.deleteResearch);
+
+// 5. Awards
+router.post('/faculty-achievements/awards', facultyAchievementsController.addAward);
+router.delete('/faculty-achievements/awards/:id', facultyAchievementsController.deleteAward);
+
+// 6. Workshops
+router.post('/faculty-achievements/workshops', facultyAchievementsController.addWorkshop);
+router.delete('/faculty-achievements/workshops/:id', facultyAchievementsController.deleteWorkshop);
+
+// 7. FDP
+router.post('/faculty-achievements/fdp', facultyAchievementsController.addFdp);
+router.delete('/faculty-achievements/fdp/:id', facultyAchievementsController.deleteFdp);
 
 // Student Academic Grades & Attendance Ledger
 router.get('/student-grades/:usn', verifyToken, academicController.getStudentGrades);
