@@ -1489,11 +1489,13 @@ exports.getFacultySubjectRoster = async (req, res) => {
               MAX(CASE WHEN attendance_date = ? AND period = 3 THEN status END) AS period_3,
               MAX(CASE WHEN attendance_date = ? AND period = 4 THEN status END) AS period_4,
               MAX(CASE WHEN attendance_date = ? AND period = 5 THEN status END) AS period_5,
-              MAX(CASE WHEN attendance_date = ? AND period = 6 THEN status END) AS period_6
+              MAX(CASE WHEN attendance_date = ? AND period = 6 THEN status END) AS period_6,
+              MAX(CASE WHEN attendance_date = ? AND period = 7 THEN status END) AS period_7
        FROM faculty_attendance_records
        WHERE academic_year = ? AND semester = ? AND section = ? AND subject_code = ?
        GROUP BY UPPER(usn)`,
       [
+        attendanceDate,
         attendanceDate,
         attendanceDate,
         attendanceDate,
@@ -1538,6 +1540,7 @@ exports.getFacultySubjectRoster = async (req, res) => {
                 attendance.period_4,
                 attendance.period_5,
                 attendance.period_6,
+                attendance.period_7,
               ]
             : [],
           attendancePeriodCount: Number(attendance?.recorded_periods || 0),
@@ -1600,7 +1603,7 @@ exports.submitFacultyAttendance = async (req, res) => {
       !isValidDate(attendanceDate) ||
       !Number.isInteger(period) ||
       period < 1 ||
-      period > 6 ||
+      period > 7 ||
       submittedStudents.length === 0
     ) {
       return res.status(400).json({
