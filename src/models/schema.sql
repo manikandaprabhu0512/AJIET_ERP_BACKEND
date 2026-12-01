@@ -68,6 +68,8 @@ CREATE TABLE IF NOT EXISTS student_profiles (
   mother_mobile_country_code VARCHAR(10) DEFAULT '+91',
   mother_mobile VARCHAR(20),
   declaration_accepted BOOLEAN DEFAULT true,
+  profile_photo_public_id VARCHAR(255) DEFAULT NULL,
+  signature_public_id VARCHAR(255) DEFAULT NULL,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
@@ -86,6 +88,8 @@ CREATE TABLE IF NOT EXISTS faculty_profiles (
   department VARCHAR(150) NOT NULL,
   designation VARCHAR(100) NOT NULL,
   registration_data JSON NOT NULL,
+  profile_photo_public_id VARCHAR(255) DEFAULT NULL,
+  signature_public_id VARCHAR(255) DEFAULT NULL,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
