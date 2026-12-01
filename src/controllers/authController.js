@@ -1,6 +1,7 @@
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const db = require('../config/db');
+const { RegistrationImageError, uploadRegistrationImages, deleteRegistrationImages } = require('../services/registrationImages');
 
 // Helper to generate JWT token
 const generateToken = (user) => {
@@ -14,10 +15,12 @@ const generateToken = (user) => {
 // 1. Register a new student
 exports.registerStudent = async (req, res) => {
   let connection;
+  let committed = false;
+  const uploadedIds = [];
   try {
-    const data = req.body;
-    const usn = data.usn?.trim()?.toUpperCase();
-    const email = data.email?.trim()?.toLowerCase();
+    const data = req.body || {};
+    const usn = typeof data.usn === 'string' ? data.usn.trim().toUpperCase() : '';
+    const email = typeof data.email === 'string' ? data.email.trim().toLowerCase() : '';
     const abcId = typeof data.abcId === 'string' ? data.abcId.trim() : '';
     const rawPassword = data.password || usn; // Defaults to USN as initial password
 
@@ -48,12 +51,13 @@ exports.registerStudent = async (req, res) => {
       }
     }
 
-    connection = await db.getConnection();
-    await connection.beginTransaction();
-
     // Hash password
     const salt = await bcrypt.genSalt(10);
     const passwordHash = await bcrypt.hash(rawPassword, salt);
+    const [photoPublicId, signaturePublicId] = await uploadRegistrationImages(req.files, 'student', uploadedIds);
+
+    connection = await db.getConnection();
+    await connection.beginTransaction();
 
     // Insert into users table
     const [userResult] = await connection.query(
@@ -75,14 +79,9 @@ exports.registerStudent = async (req, res) => {
         address_line1, city, district, state, pincode, pg_owner_name, pg_contact_country_code,
         pg_contact_number, pg_address, father_name, father_occupation, father_mobile_country_code,
         father_mobile, mother_name, mother_occupation, mother_mobile_country_code, mother_mobile,
-        declaration_accepted
-      ) VALUES (
-        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-        ?,
-        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-      )`,
-      [
+        declaration_accepted, profile_photo_public_id, signature_public_id
+      ) VALUES (?)`,
+      [[
         newUserId,
         usn,
         data.fullName,
@@ -129,11 +128,11 @@ exports.registerStudent = async (req, res) => {
         data.motherOccupation || '',
         data.motherMobileCountryCode || '+91',
         data.motherMobile || '',
-        data.declarationAccepted !== false
-      ]
+        data.declarationAccepted !== false,
+        photoPublicId,
+        signaturePublicId,
+      ]]
     );
-
-    await connection.commit();
 
     const newUser = {
       id: newUserId,
@@ -143,6 +142,8 @@ exports.registerStudent = async (req, res) => {
     };
 
     const token = generateToken(newUser);
+    await connection.commit();
+    committed = true;
 
     res.status(201).json({
       message: 'Student registration completed successfully.',
@@ -157,7 +158,10 @@ exports.registerStudent = async (req, res) => {
       }
     });
   } catch (error) {
-    if (connection) await connection.rollback();
+    if (connection && !committed) await connection.rollback();
+    if (error instanceof RegistrationImageError) {
+      return res.status(error.status).json({ message: error.message });
+    }
     console.error('Registration error:', error);
     if (
       error.code === 'ER_DUP_ENTRY' &&
@@ -168,6 +172,7 @@ exports.registerStudent = async (req, res) => {
     res.status(500).json({ message: 'Internal server error during registration.', error: error.message });
   } finally {
     if (connection) connection.release();
+    if (!committed && uploadedIds.length) await deleteRegistrationImages(uploadedIds);
   }
 };
 
