@@ -1,8 +1,11 @@
 const bcrypt = require('bcryptjs');
 const db = require('../config/db');
+const { RegistrationImageError, uploadRegistrationImages, deleteRegistrationImages } = require('../services/registrationImages');
 
 exports.registerFaculty = async (req, res) => {
   let connection;
+  let committed = false;
+  const uploadedIds = [];
 
   try {
     const data = req.body;
@@ -45,11 +48,7 @@ exports.registerFaculty = async (req, res) => {
     registrationData.fullName = fullName;
     registrationData.email = email;
 
-    const passwordHash = await bcrypt.hash(password, 10);
-    connection = await db.getConnection();
-    await connection.beginTransaction();
-
-    const [departmentRows] = await connection.query(
+    const [departmentRows] = await db.query(
       `SELECT dept_code
        FROM departments
        WHERE LOWER(TRIM(dept_name)) = LOWER(TRIM(?))
@@ -57,11 +56,25 @@ exports.registerFaculty = async (req, res) => {
       [department]
     );
     if (departmentRows.length === 0) {
-      await connection.rollback();
       return res.status(400).json({
         message: 'This faculty department is not configured for HOD subject allotment.'
       });
     }
+
+    const [existingUsers] = await db.query(
+      'SELECT id FROM users WHERE username = ? OR email = ? LIMIT 1',
+      [facultyId, email],
+    );
+    if (existingUsers.length) {
+      return res.status(409).json({
+        message: 'A faculty account with this Faculty ID or email is already registered.'
+      });
+    }
+
+    const passwordHash = await bcrypt.hash(password, 10);
+    const [photoPublicId, signaturePublicId] = await uploadRegistrationImages(req.files, 'faculty', uploadedIds);
+    connection = await db.getConnection();
+    await connection.beginTransaction();
 
     const [userResult] = await connection.query(
       `INSERT INTO users (username, email, password_hash, role, is_first_login)
@@ -87,8 +100,9 @@ exports.registerFaculty = async (req, res) => {
 
     await connection.query(
       `INSERT INTO faculty_profiles (
-         user_id, faculty_id, title, full_name, department, designation, registration_data
-       ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+         user_id, faculty_id, title, full_name, department, designation, registration_data,
+         profile_photo_public_id, signature_public_id
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         userResult.insertId,
         facultyId,
@@ -96,11 +110,14 @@ exports.registerFaculty = async (req, res) => {
         fullName,
         department,
         designation,
-        JSON.stringify(registrationData)
+        JSON.stringify(registrationData),
+        photoPublicId,
+        signaturePublicId
       ]
     );
 
     await connection.commit();
+    committed = true;
     return res.status(201).json({
       message: 'Faculty registration completed successfully.',
       user: {
@@ -115,7 +132,12 @@ exports.registerFaculty = async (req, res) => {
       }
     });
   } catch (error) {
-    if (connection) await connection.rollback();
+    if (connection && !committed) {
+      await connection.rollback().catch((rollbackError) => console.error('Faculty registration rollback failed:', rollbackError.code));
+    }
+    if (error instanceof RegistrationImageError) {
+      return res.status(error.status).json({ message: error.message });
+    }
     if (error.code === 'ER_DUP_ENTRY') {
       return res.status(409).json({
         message: 'A faculty account with this Faculty ID or email is already registered.'
@@ -125,6 +147,7 @@ exports.registerFaculty = async (req, res) => {
     return res.status(500).json({ message: 'Unable to save faculty registration.' });
   } finally {
     if (connection) connection.release();
+    if (!committed && uploadedIds.length) await deleteRegistrationImages(uploadedIds);
   }
 };
 
@@ -135,7 +158,7 @@ exports.getFacultyProfile = async (req, res) => {
     }
 
     const [rows] = await db.query(
-      'SELECT registration_data FROM faculty_profiles WHERE user_id = ? LIMIT 1',
+      'SELECT registration_data, profile_photo_public_id FROM faculty_profiles WHERE user_id = ? LIMIT 1',
       [req.user.id]
     );
     if (rows.length === 0) {
@@ -145,7 +168,8 @@ exports.getFacultyProfile = async (req, res) => {
     const profile = typeof rows[0].registration_data === 'string'
       ? JSON.parse(rows[0].registration_data)
       : rows[0].registration_data;
-    return res.json({ profile });
+    res.set('Cache-Control', 'private, no-store');
+    return res.json({ profile: { ...profile, profilePhotoUrl: require('../services/registrationImages').getProfilePhotoUrl(rows[0].profile_photo_public_id) } });
   } catch (error) {
     console.error('Faculty profile fetch error:', error);
     return res.status(500).json({ message: 'Unable to fetch faculty profile.' });
