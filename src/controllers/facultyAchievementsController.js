@@ -71,11 +71,14 @@ function formatResearch(row) {
     facultyId: row.faculty_id,
     academicYear: row.academic_year || '2026-27',
     category: row.category || 'PhD Scholar',
+    candidateName: row.scholar_name,
     scholarName: row.scholar_name,
     usn: row.usn || '',
+    researchTitle: row.research_area,
     researchArea: row.research_area,
+    researchDate: row.research_date || row.year || '',
     year: row.year || '',
-    status: row.status || 'Active',
+    status: row.status || 'Course File Completion',
     createdAt: row.created_at
   };
 }
@@ -87,7 +90,9 @@ function formatAward(row) {
     dbId: row.id,
     facultyId: row.faculty_id,
     academicYear: row.academic_year || '2026-27',
+    awardName: row.award_title,
     awardTitle: row.award_title,
+    awardAgency: row.conferring_body,
     conferringBody: row.conferring_body,
     description: row.description || '',
     awardDate: row.award_date || '',
@@ -95,6 +100,17 @@ function formatAward(row) {
     certificateName: row.certificate_name || '',
     createdAt: row.created_at
   };
+}
+
+// Helper to compute inclusive day count from YYYY-MM-DD dates
+function computeInclusiveDays(fromDate, toDate) {
+  if (!fromDate || !toDate) return null;
+  const [fy, fm, fd] = String(fromDate).split('-').map(Number);
+  const [ty, tm, td] = String(toDate).split('-').map(Number);
+  if (!fy || !fm || !fd || !ty || !tm || !td) return null;
+  const diffMs = Date.UTC(ty, tm - 1, td) - Date.UTC(fy, fm - 1, fd);
+  if (diffMs < 0) return null;
+  return Math.floor(diffMs / 86400000) + 1;
 }
 
 // Helper to format workshop row
@@ -106,8 +122,12 @@ function formatWorkshop(row) {
     academicYear: row.academic_year || '2026-27',
     workshopTitle: row.workshop_title,
     role: row.role || 'Participant',
+    conductedBy: row.organizing_institute,
     organizingInstitute: row.organizing_institute,
-    durationDates: row.duration_dates,
+    fromDate: row.from_date || '',
+    toDate: row.to_date || '',
+    totalDays: row.total_days != null ? Number(row.total_days) : null,
+    durationDates: row.duration_dates || '',
     audience: row.audience || '',
     certificateName: row.certificate_name || '',
     createdAt: row.created_at
@@ -123,51 +143,69 @@ function formatFdp(row) {
     academicYear: row.academic_year || '2026-27',
     fdpTitle: row.fdp_title,
     fdpType: row.fdp_type || 'ATAL',
+    conductedBy: row.organizing_institute,
     organizingInstitute: row.organizing_institute,
-    durationDates: row.duration_dates,
+    fromDate: row.from_date || '',
+    toDate: row.to_date || '',
+    totalDays: row.total_days != null ? Number(row.total_days) : null,
+    durationDates: row.duration_dates || '',
     status: row.status || 'Certified',
     certificateName: row.certificate_name || '',
     createdAt: row.created_at
   };
 }
 
+// Helper to resolve normalized faculty_id cleanly
+function resolveFacultyId(req) {
+  const raw =
+    req.params.faculty_id ||
+    req.query.faculty_id ||
+    req.body?.facultyId ||
+    req.user?.username ||
+    '';
+  return String(raw).trim().toUpperCase();
+}
+
 // GET all achievements for a faculty
 exports.getFacultyAchievements = async (req, res) => {
   try {
-    const facultyId = req.params.faculty_id || req.query.faculty_id || req.user?.username || 'DEFAULT';
+    const facultyId = resolveFacultyId(req);
+    if (!facultyId) {
+      return res.status(400).json({ success: false, message: 'Faculty ID is required.' });
+    }
 
     const [pubs] = await db.query(
-      `SELECT * FROM faculty_publications WHERE faculty_id = ? OR faculty_id = 'ABCDEF1233' OR faculty_id = 'DEFAULT' ORDER BY id DESC`,
+      `SELECT * FROM faculty_publications WHERE UPPER(faculty_id) = ? ORDER BY id DESC`,
       [facultyId]
     );
 
     const [patents] = await db.query(
-      `SELECT * FROM faculty_patents WHERE faculty_id = ? OR faculty_id = 'ABCDEF1233' OR faculty_id = 'DEFAULT' ORDER BY id DESC`,
+      `SELECT * FROM faculty_patents WHERE UPPER(faculty_id) = ? ORDER BY id DESC`,
       [facultyId]
     );
 
     const [funding] = await db.query(
-      `SELECT * FROM faculty_funding WHERE faculty_id = ? OR faculty_id = 'ABCDEF1233' OR faculty_id = 'DEFAULT' ORDER BY id DESC`,
+      `SELECT * FROM faculty_funding WHERE UPPER(faculty_id) = ? ORDER BY id DESC`,
       [facultyId]
     );
 
     const [research] = await db.query(
-      `SELECT * FROM faculty_research WHERE faculty_id = ? OR faculty_id = 'ABCDEF1233' OR faculty_id = 'DEFAULT' ORDER BY id DESC`,
+      `SELECT * FROM faculty_research WHERE UPPER(faculty_id) = ? ORDER BY id DESC`,
       [facultyId]
     );
 
     const [awards] = await db.query(
-      `SELECT * FROM faculty_awards WHERE faculty_id = ? OR faculty_id = 'ABCDEF1233' OR faculty_id = 'DEFAULT' ORDER BY id DESC`,
+      `SELECT * FROM faculty_awards WHERE UPPER(faculty_id) = ? ORDER BY id DESC`,
       [facultyId]
     );
 
     const [workshops] = await db.query(
-      `SELECT * FROM faculty_workshops WHERE faculty_id = ? OR faculty_id = 'ABCDEF1233' OR faculty_id = 'DEFAULT' ORDER BY id DESC`,
+      `SELECT * FROM faculty_workshops WHERE UPPER(faculty_id) = ? ORDER BY id DESC`,
       [facultyId]
     );
 
     const [fdp] = await db.query(
-      `SELECT * FROM faculty_fdp WHERE faculty_id = ? OR faculty_id = 'ABCDEF1233' OR faculty_id = 'DEFAULT' ORDER BY id DESC`,
+      `SELECT * FROM faculty_fdp WHERE UPPER(faculty_id) = ? ORDER BY id DESC`,
       [facultyId]
     );
 
@@ -192,7 +230,7 @@ exports.getFacultyAchievements = async (req, res) => {
 exports.addPublication = async (req, res) => {
   try {
     const data = req.body;
-    const facultyId = data.facultyId || req.user?.username || 'DEFAULT';
+    const facultyId = resolveFacultyId(req) || 'DEFAULT';
 
     if (!data.titleOfPaper || !data.journalConferenceName || !data.author) {
       return res.status(400).json({ success: false, message: 'Title of paper, Journal/Conference name, and Author are required.' });
@@ -249,7 +287,7 @@ exports.deletePublication = async (req, res) => {
 exports.addPatent = async (req, res) => {
   try {
     const data = req.body;
-    const facultyId = data.facultyId || req.user?.username || 'DEFAULT';
+    const facultyId = resolveFacultyId(req) || 'DEFAULT';
 
     if (!data.title || !data.applicantName || !data.applicationNumber) {
       return res.status(400).json({ success: false, message: 'Title, Applicant Name, and Application Number are required.' });
@@ -301,7 +339,7 @@ exports.deletePatent = async (req, res) => {
 exports.addFunding = async (req, res) => {
   try {
     const data = req.body;
-    const facultyId = data.facultyId || req.user?.username || 'DEFAULT';
+    const facultyId = resolveFacultyId(req) || 'DEFAULT';
 
     if (!data.projectTitle || !data.pi || !data.agency) {
       return res.status(400).json({ success: false, message: 'Project Title, PI, and Agency are required.' });
@@ -352,31 +390,36 @@ exports.deleteFunding = async (req, res) => {
 exports.addResearch = async (req, res) => {
   try {
     const data = req.body;
-    const facultyId = data.facultyId || req.user?.username || 'DEFAULT';
+    const facultyId = resolveFacultyId(req) || 'DEFAULT';
+    const candidateName = (data.candidateName || data.scholarName || '').trim();
+    const researchTitle = (data.researchTitle || data.researchArea || '').trim();
+    const researchDate = (data.researchDate || data.date || '').trim();
+    const yearVal = data.year || (researchDate ? researchDate.split('-')[0] : String(new Date().getFullYear()));
 
-    if (!data.scholarName || !data.researchArea) {
-      return res.status(400).json({ success: false, message: 'Scholar/Domain name and Research Area are required.' });
+    if (!candidateName || !researchTitle) {
+      return res.status(400).json({ success: false, message: 'Candidate Name and Research Title are required.' });
     }
 
     const [result] = await db.query(`
       INSERT INTO faculty_research
-      (faculty_id, academic_year, category, scholar_name, usn, research_area, year, status)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      (faculty_id, academic_year, category, scholar_name, usn, research_area, research_date, year, status)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `, [
       facultyId,
       data.academicYear || '2026-27',
       data.category || 'PhD Scholar',
-      data.scholarName.trim(),
+      candidateName,
       (data.usn || '').trim(),
-      data.researchArea.trim(),
-      data.year || String(new Date().getFullYear()),
-      data.status || 'Active'
+      researchTitle,
+      researchDate,
+      yearVal,
+      data.status || 'Course File Completion'
     ]);
 
     const [newRow] = await db.query('SELECT * FROM faculty_research WHERE id = ?', [result.insertId]);
     return res.status(201).json({
       success: true,
-      message: 'Research guidance / domain record saved in database.',
+      message: 'Research record saved in database.',
       research: formatResearch(newRow[0])
     });
   } catch (error) {
@@ -401,10 +444,12 @@ exports.deleteResearch = async (req, res) => {
 exports.addAward = async (req, res) => {
   try {
     const data = req.body;
-    const facultyId = data.facultyId || req.user?.username || 'DEFAULT';
+    const facultyId = resolveFacultyId(req) || 'DEFAULT';
+    const awardTitle = (data.awardName || data.awardTitle || '').trim();
+    const conferringBody = (data.awardAgency || data.conferringBody || '').trim();
 
-    if (!data.awardTitle || !data.conferringBody) {
-      return res.status(400).json({ success: false, message: 'Award title and Conferring body are required.' });
+    if (!awardTitle || !conferringBody) {
+      return res.status(400).json({ success: false, message: 'Name of the Award and Award Agency are required.' });
     }
 
     const [result] = await db.query(`
@@ -414,18 +459,18 @@ exports.addAward = async (req, res) => {
     `, [
       facultyId,
       data.academicYear || '2026-27',
-      data.awardTitle.trim(),
-      data.conferringBody.trim(),
+      awardTitle,
+      conferringBody,
       (data.description || '').trim(),
-      data.awardDate || '',
+      (data.awardDate || '').trim(),
       data.recognitionLevel || 'National',
-      data.certificateName || ''
+      (data.certificateName || '').trim()
     ]);
 
     const [newRow] = await db.query('SELECT * FROM faculty_awards WHERE id = ?', [result.insertId]);
     return res.status(201).json({
       success: true,
-      message: 'Honor / Award added successfully to database.',
+      message: 'Award added successfully to database.',
       award: formatAward(newRow[0])
     });
   } catch (error) {
@@ -450,23 +495,42 @@ exports.deleteAward = async (req, res) => {
 exports.addWorkshop = async (req, res) => {
   try {
     const data = req.body;
-    const facultyId = data.facultyId || req.user?.username || 'DEFAULT';
+    const facultyId = resolveFacultyId(req) || 'DEFAULT';
+    const workshopTitle = (data.workshopTitle || '').trim();
+    const conductedBy = (data.conductedBy || data.organizingInstitute || '').trim();
+    const fromDate = (data.fromDate || '').trim();
+    const toDate = (data.toDate || '').trim();
+    const computedDays =
+      data.totalDays !== undefined && data.totalDays !== '' && data.totalDays !== null
+        ? parseInt(data.totalDays, 10)
+        : computeInclusiveDays(fromDate, toDate);
 
-    if (!data.workshopTitle || !data.organizingInstitute) {
-      return res.status(400).json({ success: false, message: 'Workshop title and Organizing institute are required.' });
+    if (!workshopTitle || !conductedBy) {
+      return res.status(400).json({ success: false, message: 'Workshop title and Conducted By are required.' });
     }
+
+    const durationDates =
+      data.durationDates ||
+      (fromDate && toDate
+        ? `${fromDate} to ${toDate}${computedDays ? ` (${computedDays} ${computedDays === 1 ? 'Day' : 'Days'})` : ''}`
+        : computedDays
+          ? `${computedDays} ${computedDays === 1 ? 'Day' : 'Days'}`
+          : '1 Day');
 
     const [result] = await db.query(`
       INSERT INTO faculty_workshops
-      (faculty_id, academic_year, workshop_title, role, organizing_institute, duration_dates, audience, certificate_name)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      (faculty_id, academic_year, workshop_title, role, organizing_institute, from_date, to_date, total_days, duration_dates, audience, certificate_name)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `, [
       facultyId,
       data.academicYear || '2026-27',
-      data.workshopTitle.trim(),
+      workshopTitle,
       data.role || 'Participant',
-      data.organizingInstitute.trim(),
-      data.durationDates || '1 Day',
+      conductedBy,
+      fromDate,
+      toDate,
+      Number.isFinite(computedDays) ? computedDays : null,
+      durationDates,
       data.audience || '',
       data.certificateName || ''
     ]);
@@ -499,23 +563,42 @@ exports.deleteWorkshop = async (req, res) => {
 exports.addFdp = async (req, res) => {
   try {
     const data = req.body;
-    const facultyId = data.facultyId || req.user?.username || 'DEFAULT';
+    const facultyId = resolveFacultyId(req) || 'DEFAULT';
+    const fdpTitle = (data.fdpTitle || '').trim();
+    const conductedBy = (data.conductedBy || data.organizingInstitute || '').trim();
+    const fromDate = (data.fromDate || '').trim();
+    const toDate = (data.toDate || '').trim();
+    const computedDays =
+      data.totalDays !== undefined && data.totalDays !== '' && data.totalDays !== null
+        ? parseInt(data.totalDays, 10)
+        : computeInclusiveDays(fromDate, toDate);
 
-    if (!data.fdpTitle || !data.organizingInstitute) {
-      return res.status(400).json({ success: false, message: 'FDP title and Organizing institute are required.' });
+    if (!fdpTitle || !conductedBy) {
+      return res.status(400).json({ success: false, message: 'FDP title and Conducted By are required.' });
     }
+
+    const durationDates =
+      data.durationDates ||
+      (fromDate && toDate
+        ? `${fromDate} to ${toDate}${computedDays ? ` (${computedDays} ${computedDays === 1 ? 'Day' : 'Days'})` : ''}`
+        : computedDays
+          ? `${computedDays} ${computedDays === 1 ? 'Day' : 'Days'}`
+          : '1 Day');
 
     const [result] = await db.query(`
       INSERT INTO faculty_fdp
-      (faculty_id, academic_year, fdp_title, fdp_type, organizing_institute, duration_dates, status, certificate_name)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      (faculty_id, academic_year, fdp_title, fdp_type, organizing_institute, from_date, to_date, total_days, duration_dates, status, certificate_name)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `, [
       facultyId,
       data.academicYear || '2026-27',
-      data.fdpTitle.trim(),
+      fdpTitle,
       data.fdpType || 'ATAL',
-      data.organizingInstitute.trim(),
-      data.durationDates || '5 Days',
+      conductedBy,
+      fromDate,
+      toDate,
+      Number.isFinite(computedDays) ? computedDays : null,
+      durationDates,
       data.status || 'Certified',
       data.certificateName || ''
     ]);
