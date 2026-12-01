@@ -1,4 +1,5 @@
 const db = require("../config/db");
+const ensureFacultyIaExternalColumn = require("../models/ensureFacultyIaExternalColumn");
 const subjectCategories = [
   "PCC",
   "IPCC",
@@ -87,6 +88,11 @@ const ensureFacultyAssessmentTables = async () => {
           task1 DECIMAL(5,2) DEFAULT NULL,
           task2 DECIMAL(5,2) DEFAULT NULL,
           final_ia DECIMAL(5,2) DEFAULT NULL,
+          external DECIMAL(5,2) DEFAULT NULL,
+          attendance_i DECIMAL(5,2) DEFAULT NULL,
+          attendance_i_captured_at DATETIME DEFAULT NULL,
+          attendance_ii DECIMAL(5,2) DEFAULT NULL,
+          attendance_ii_captured_at DATETIME DEFAULT NULL,
           source VARCHAR(30) NOT NULL DEFAULT 'Manual Entry',
           submitted_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
           updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -95,6 +101,21 @@ const ensureFacultyAssessmentTables = async () => {
           INDEX idx_faculty_ia_student (usn, semester, academic_year)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
       `);
+      await ensureFacultyIaExternalColumn(db);
+      for (const [column, definition] of [
+        ["attendance_i", "DECIMAL(5,2) DEFAULT NULL"],
+        ["attendance_i_captured_at", "DATETIME DEFAULT NULL"],
+        ["attendance_ii", "DECIMAL(5,2) DEFAULT NULL"],
+        ["attendance_ii_captured_at", "DATETIME DEFAULT NULL"],
+      ]) {
+        const [existing] = await db.query(
+          "SHOW COLUMNS FROM faculty_ia_marks LIKE ?",
+          [column],
+        );
+        if (existing.length === 0) {
+          await db.query(`ALTER TABLE faculty_ia_marks ADD COLUMN ${column} ${definition}`);
+        }
+      }
     })().catch((error) => {
       facultyAssessmentTablesPromise = null;
       throw error;
@@ -122,7 +143,9 @@ const getFacultyAssessments = async (usn, semester = null) => {
   );
   const [iaRows] = await db.query(
     `SELECT academic_year, semester, section, subject_code, subject_name,
-            ia1, ia2, task1, task2, final_ia, source, submitted_at
+            ia1, ia2, task1, task2, final_ia, external,
+            attendance_i, attendance_i_captured_at, attendance_ii,
+            attendance_ii_captured_at, source, submitted_at
      FROM faculty_ia_marks
      WHERE UPPER(usn) = ?${semesterFilter}
      ORDER BY semester ASC, subject_code ASC`,
@@ -168,12 +191,46 @@ const getFacultyAssessments = async (usn, semester = null) => {
     assessment.task1 = record.task1;
     assessment.task2 = record.task2;
     assessment.finalIa = record.final_ia;
+    assessment.external = record.external;
+    assessment.attendanceI = record.attendance_i;
+    assessment.attendanceII = record.attendance_ii;
     assessment.source = record.source;
     assessment.submittedAt = record.submitted_at;
     assessmentMap.set(key, assessment);
   });
 
-  return [...assessmentMap.values()].sort(
+  const assessments = [...assessmentMap.values()];
+  if (assessments.length === 0) return assessments;
+
+  const normalizeSubjectCode = (code) => code.trim().toUpperCase();
+  const subjectCodes = [...new Set(
+    assessments.map(({ subjectCode }) => normalizeSubjectCode(subjectCode)),
+  )];
+  const [subjectCredits] = await db.query(
+    `SELECT subject_code, semester, credits, 0 AS catalog_priority
+     FROM subjects WHERE subject_code IN (?)
+     UNION ALL
+     SELECT subject_code, semester, credits, 1 AS catalog_priority
+     FROM curriculum_subjects WHERE subject_code IN (?)
+     ORDER BY catalog_priority`,
+    [subjectCodes, subjectCodes],
+  );
+  const creditKey = (subjectCode, semester) =>
+    `${semester}|${normalizeSubjectCode(subjectCode)}`;
+  // Curriculum credits take precedence when the subject exists in both catalogs.
+  const creditsBySubject = new Map(
+    subjectCredits.map(({ subject_code, semester, credits }) => [
+      creditKey(subject_code, semester),
+      credits,
+    ]),
+  );
+  for (const assessment of assessments) {
+    assessment.credits = creditsBySubject.get(
+      creditKey(assessment.subjectCode, assessment.semester),
+    ) ?? null;
+  }
+
+  return assessments.sort(
     (a, b) =>
       a.subjectCode.localeCompare(b.subjectCode) ||
       a.academicYear.localeCompare(b.academicYear),
@@ -513,6 +570,104 @@ exports.getHodStudents = async (req, res) => {
   } catch (err) {
     console.error('Error fetching HOD student list:', err);
     res.status(500).json({ message: 'Failed to fetch department students.', error: err.message });
+  }
+};
+
+exports.getHodAttendance = async (req, res) => {
+  try {
+    if (req.user?.role !== "hod") {
+      return res.status(403).json({ message: "HOD access is required." });
+    }
+
+    const hodId = String(req.user.id || "").trim().toUpperCase();
+    const [[hod]] = await db.query(
+      `SELECT f.dept_code, d.dept_name
+       FROM faculty f
+       JOIN departments d ON d.dept_code = f.dept_code
+       WHERE UPPER(f.faculty_id) = ? AND f.is_hod = TRUE
+       LIMIT 1`,
+      [hodId],
+    );
+    if (!hod) {
+      return res.status(403).json({ message: "The signed-in HOD department could not be verified." });
+    }
+
+    const academicYear = String(req.query.academicYear ?? "").trim();
+    const semesterInput = String(req.query.semester ?? "").trim();
+    const section = String(req.query.section ?? "").trim();
+
+    if (!academicYear && !semesterInput && !section) {
+      const branchValues = getStudentBranchValues(hod.dept_code, hod.dept_name);
+      const [classes] = await db.query(
+        `SELECT DISTINCT TRIM(sp.academic_year) AS academicYear,
+                CAST(REPLACE(LOWER(TRIM(sp.current_semester)), 'semester', '') AS UNSIGNED) AS semester,
+                UPPER(TRIM(sp.section)) AS section
+         FROM student_profiles sp
+         WHERE UPPER(TRIM(sp.branch)) IN (?)
+           AND TRIM(sp.section) <> ''
+         ORDER BY academicYear DESC, semester, section`,
+        [branchValues],
+      );
+      return res.json({
+        classes: classes.filter((entry) =>
+          isValidAcademicYear(entry.academicYear) && entry.semester >= 1 && entry.semester <= 8,
+        ),
+      });
+    }
+
+    if (!isValidAcademicYear(academicYear) || !/^[1-8]$/.test(semesterInput) ||
+        !section || section.length > 30) {
+      return res.status(400).json({ message: "Select a valid academic year, semester, and section." });
+    }
+
+    const semester = Number(semesterInput);
+    const [roster, [subjects]] = await Promise.all([
+      getRegisteredStudentsForSubject(db, hod, semester, section, academicYear),
+      db.query(
+        `SELECT DISTINCT UPPER(cs.subject_code) AS code, cs.subject_name AS name
+         FROM curriculum_subject_allotments csa
+         JOIN curriculum_subjects cs
+           ON cs.id = csa.curriculum_subject_id AND cs.dept_code = csa.dept_code
+         WHERE csa.dept_code = ? AND csa.academic_year = ? AND cs.semester = ?
+           AND UPPER(TRIM(csa.section)) = UPPER(?)
+         ORDER BY code`,
+        [hod.dept_code, academicYear, semester, section],
+      ),
+    ]);
+
+    const attendanceByUsn = new Map();
+    if (roster.length > 0 && subjects.length > 0) {
+      await ensureFacultyAssessmentTables();
+      const [attendance] = await db.query(
+        `SELECT UPPER(usn) AS usn, UPPER(subject_code) AS code,
+                COUNT(*) AS recorded, SUM(status = 'P') AS present
+         FROM faculty_attendance_records
+         WHERE academic_year = ? AND semester = ? AND UPPER(TRIM(section)) = UPPER(?)
+           AND subject_code IN (?) AND usn IN (?)
+         GROUP BY UPPER(usn), UPPER(subject_code)`,
+        [
+          academicYear, semester, section,
+          subjects.map(({ code }) => code),
+          roster.map(({ usn }) => usn),
+        ],
+      );
+      for (const { usn, code, recorded, present } of attendance) {
+        if (!attendanceByUsn.has(usn)) attendanceByUsn.set(usn, new Map());
+        attendanceByUsn.get(usn).set(code, (Number(present) / Number(recorded)) * 100);
+      }
+    }
+
+    return res.json({
+      subjects,
+      students: roster.map(({ usn, student_name }) => ({
+        usn,
+        name: student_name,
+        percentages: subjects.map(({ code }) => attendanceByUsn.get(usn)?.get(code) ?? 0),
+      })),
+    });
+  } catch (error) {
+    console.error("Error fetching HOD class attendance:", error);
+    return res.status(500).json({ message: "Failed to fetch class attendance." });
   }
 };
 
@@ -1352,7 +1507,7 @@ exports.getFacultySubjectRoster = async (req, res) => {
       ],
     );
     const [iaRows] = await db.query(
-      `SELECT UPPER(usn) AS usn, ia1, ia2, task1, task2, final_ia
+      `SELECT UPPER(usn) AS usn, ia1, ia2, task1, task2, final_ia, external
        FROM faculty_ia_marks
        WHERE academic_year = ? AND semester = ? AND section = ? AND subject_code = ?`,
       [academicYear, semester, section, subjectCode],
@@ -1397,6 +1552,7 @@ exports.getFacultySubjectRoster = async (req, res) => {
                 task1: marks.task1,
                 task2: marks.task2,
                 finalIa: marks.final_ia,
+                external: marks.external,
               }
             : null,
         };
@@ -1569,9 +1725,9 @@ exports.submitFacultyIaMarks = async (req, res) => {
     const fields = [
       ["ia1", "ia1", 25],
       ["ia2", "ia2", 25],
-      ["task1", "task1", 10],
-      ["task2", "task2", 10],
-      ["finalIa", "final_ia", 25],
+      ["task1", "task1", null],
+      ["task2", "task2", null],
+      ["external", "external", 50],
     ];
     const submittedMarks = Array.isArray(req.body.marks) ? req.body.marks : [];
 
@@ -1637,9 +1793,9 @@ exports.submitFacultyIaMarks = async (req, res) => {
           continue;
         }
         const value = Number(rawValue);
-        if (!Number.isFinite(value) || value < 0 || value > maximum) {
+        if (!Number.isFinite(value) || value < 0 || (maximum != null && value > maximum)) {
           return res.status(400).json({
-            message: `${inputField} must be between 0 and ${maximum}.`,
+            message: maximum == null ? `${inputField} must be zero or greater.` : `${inputField} must be between 0 and ${maximum}.`,
           });
         }
         normalized[databaseField] = value;
@@ -1657,10 +1813,23 @@ exports.submitFacultyIaMarks = async (req, res) => {
     connection = await db.getConnection();
     await connection.beginTransaction();
     transactionStarted = true;
-    const placeholders = marks
-      .map(() => "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-      .join(", ");
-    const values = marks.flatMap((record) => [
+    const snapshotUsns = marks.filter((record) => record.ia1 != null || record.ia2 != null).map((record) => record.usn);
+    const attendanceSnapshots = new Map();
+    if (snapshotUsns.length > 0) {
+      const [attendanceRows] = await connection.query(
+        `SELECT UPPER(usn) AS usn,
+                ROUND(100 * SUM(status = 'P') / NULLIF(COUNT(*), 0), 2) AS attendance_percentage
+         FROM faculty_attendance_records
+         WHERE academic_year = ? AND semester = ? AND section = ? AND subject_code = ?
+           AND UPPER(usn) IN (?) AND attendance_date <= CURRENT_DATE()
+         GROUP BY UPPER(usn)`,
+        [academicYear, semester, section, subjectCode, snapshotUsns],
+      );
+      for (const row of attendanceRows) {
+        attendanceSnapshots.set(row.usn, row.attendance_percentage);
+      }
+    }
+    const rows = marks.map((record) => [
       facultyId,
       record.usn,
       academicYear,
@@ -1672,14 +1841,21 @@ exports.submitFacultyIaMarks = async (req, res) => {
       record.ia2,
       record.task1,
       record.task2,
-      record.final_ia,
+      record.ia1 == null || record.ia2 == null ? null : (record.ia1 + record.ia2) / 2,
+      record.external,
+      record.ia1 == null ? null : attendanceSnapshots.get(record.usn) ?? null,
+      record.ia1 == null ? null : new Date(),
+      record.ia2 == null ? null : attendanceSnapshots.get(record.usn) ?? null,
+      record.ia2 == null ? null : new Date(),
       source,
     ]);
     await connection.query(
       `INSERT INTO faculty_ia_marks
          (faculty_id, usn, academic_year, semester, section, subject_code,
-          subject_name, ia1, ia2, task1, task2, final_ia, source)
-       VALUES ${placeholders}
+          subject_name, ia1, ia2, task1, task2, final_ia, external,
+          attendance_i, attendance_i_captured_at,
+          attendance_ii, attendance_ii_captured_at, source)
+       VALUES ?
        ON DUPLICATE KEY UPDATE
          faculty_id = VALUES(faculty_id),
          subject_name = VALUES(subject_name),
@@ -1688,10 +1864,15 @@ exports.submitFacultyIaMarks = async (req, res) => {
          task1 = VALUES(task1),
          task2 = VALUES(task2),
          final_ia = VALUES(final_ia),
+         external = VALUES(external),
+         attendance_i = IF(attendance_i_captured_at IS NULL, VALUES(attendance_i), attendance_i),
+         attendance_i_captured_at = COALESCE(attendance_i_captured_at, VALUES(attendance_i_captured_at)),
+         attendance_ii = IF(attendance_ii_captured_at IS NULL, VALUES(attendance_ii), attendance_ii),
+         attendance_ii_captured_at = COALESCE(attendance_ii_captured_at, VALUES(attendance_ii_captured_at)),
          source = VALUES(source),
          submitted_at = CURRENT_TIMESTAMP,
          updated_at = CURRENT_TIMESTAMP`,
-      values,
+      [rows],
     );
     await connection.commit();
     transactionStarted = false;
