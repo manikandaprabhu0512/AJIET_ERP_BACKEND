@@ -62,8 +62,14 @@ router.delete('/faculty-achievements/fdp/:id', facultyAchievementsController.del
 router.get('/student-grades/:usn', verifyToken, academicController.getStudentGrades);
 
 // Student Extracurricular Activities (Tab 3)
-router.get('/student-activities/:usn', academicController.getStudentActivities);
-router.post('/student-activities/:usn', academicController.addStudentActivity);
+function requireActivityOwner(req, res, next) {
+  if (req.user.role !== 'student' || String(req.user.username || '').trim().toUpperCase() !== req.params.usn.trim().toUpperCase()) {
+    return res.status(403).json({ message: 'You can only access your own extracurricular activities.' });
+  }
+  next();
+}
+router.get('/student-activities/:usn', verifyToken, requireActivityOwner, academicController.getStudentActivities);
+router.post('/student-activities/:usn', verifyToken, requireActivityOwner, academicController.addStudentActivity);
 
 // Faculty Messages & Student Notifications
 router.post('/messages', academicController.sendFacultyMessage);
