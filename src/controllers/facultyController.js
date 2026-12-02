@@ -27,8 +27,8 @@ exports.registerFaculty = async (req, res) => {
       ? data.password
       : facultyId;
 
-    if (!/^[A-Z0-9]{10}$/.test(facultyId)) {
-      return res.status(400).json({ message: 'Faculty ID must be exactly 10 alphanumeric characters.' });
+    if (!/^[A-Z]{2}\d{4}$/.test(facultyId)) {
+      return res.status(400).json({ message: 'Faculty ID must contain 2 department letters followed by 4 digits (e.g. EC0001 or CS0001).' });
     }
     if (!fullName || !department || !designation || !email) {
       return res.status(400).json({
@@ -38,7 +38,7 @@ exports.registerFaculty = async (req, res) => {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       return res.status(400).json({ message: 'A valid email address is required.' });
     }
-    if (password.length < 8) {
+    if (password !== facultyId && password.length < 8) {
       return res.status(400).json({ message: 'Initial password must be at least 8 characters.' });
     }
 
@@ -58,6 +58,13 @@ exports.registerFaculty = async (req, res) => {
     if (departmentRows.length === 0) {
       return res.status(400).json({
         message: 'This faculty department is not configured for HOD subject allotment.'
+      });
+    }
+
+    const departmentPrefix = String(departmentRows[0].dept_code).trim().toUpperCase().slice(0, 2);
+    if (facultyId.slice(0, 2) !== departmentPrefix) {
+      return res.status(400).json({
+        message: `Faculty ID must start with ${departmentPrefix} for the selected department (e.g. ${departmentPrefix}0001).`,
       });
     }
 
