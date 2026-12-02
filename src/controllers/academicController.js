@@ -2061,6 +2061,9 @@ exports.getStudentGrades = async (req, res) => {
   }
 };
 
+const { uploadActivityCertificate, withCertificateUrl } = require('../services/activityCertificates');
+const { RegistrationImageError, deleteRegistrationImages } = require('../services/registrationImages');
+
 // 10. Get Extracurricular Activities for a student + eligible semester range (Option B)
 exports.getStudentActivities = async (req, res) => {
   try {
@@ -2092,11 +2095,12 @@ exports.getStudentActivities = async (req, res) => {
       [usn],
     );
 
+    res.set('Cache-Control', 'private, no-store');
     res.json({
       usn,
       maxSemester: maxSem,
       eligibleSemesters,
-      activities,
+      activities: activities.map(withCertificateUrl),
     });
   } catch (err) {
     console.error("Error fetching extracurricular activities:", err);
@@ -2109,6 +2113,8 @@ exports.getStudentActivities = async (req, res) => {
 
 // 11. Upload / Add a new Extracurricular Activity
 exports.addStudentActivity = async (req, res) => {
+  let uploadedPublicId;
+  let saved = false;
   try {
     const usn = req.params.usn?.trim()?.toUpperCase();
     const {
@@ -2143,12 +2149,13 @@ exports.addStudentActivity = async (req, res) => {
       [usn],
     );
     const maxAllowed = maxSemRow?.maxSemester || 1;
-    if (parseInt(semester, 10) > maxAllowed) {
+    if (!Number.isInteger(Number(semester)) || Number(semester) < 1 || Number(semester) > maxAllowed) {
       return res.status(400).json({
         message: `Invalid semester: You can only upload achievements up to your current enrolled semester (${maxAllowed}).`,
       });
     }
 
+    uploadedPublicId = await uploadActivityCertificate(certificateUrl);
     const [insertResult] = await db.query(
       `
       INSERT INTO student_extracurricular_activities (
@@ -2164,10 +2171,11 @@ exports.addStudentActivity = async (req, res) => {
         title.trim(),
         organizer ? organizer.trim() : null,
         eventDate || null,
-        certificateUrl,
+        uploadedPublicId,
       ],
     );
 
+    saved = true;
     const [[newRecord]] = await db.query(
       `SELECT id, usn, semester, category, other_category_title, title,
               organizer, event_date, certificate_url, created_at
@@ -2178,10 +2186,14 @@ exports.addStudentActivity = async (req, res) => {
 
     res.status(201).json({
       message: "Extracurricular achievement submitted successfully!",
-      activity: newRecord,
+      activity: withCertificateUrl(newRecord),
     });
   } catch (err) {
     console.error("Error adding extracurricular activity:", err);
+    if (uploadedPublicId && !saved) await deleteRegistrationImages([uploadedPublicId]);
+    if (err instanceof RegistrationImageError) {
+      return res.status(err.status).json({ message: err.message });
+    }
     res.status(500).json({
       message: "Failed to record extracurricular activity",
       error: err.message,

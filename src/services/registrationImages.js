@@ -109,4 +109,4 @@ function getProfilePhotoUrl(publicId) {
   });
 }
 
-module.exports = { RegistrationImageError, uploadRegistrationImages, deleteRegistrationImages, getProfilePhotoUrl };
+module.exports = { RegistrationImageError, uploadRegistrationImages, deleteRegistrationImages, getProfilePhotoUrl, matchesImageType };
