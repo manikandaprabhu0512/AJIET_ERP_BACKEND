@@ -60,6 +60,7 @@ CREATE TABLE IF NOT EXISTS student_profiles (
   pg_contact_number VARCHAR(20),
   pg_address TEXT,
   father_name VARCHAR(150),
+  parent_contact_type VARCHAR(10) NOT NULL DEFAULT 'Parents',
   father_occupation VARCHAR(100),
   father_mobile_country_code VARCHAR(10) DEFAULT '+91',
   father_mobile VARCHAR(20),
