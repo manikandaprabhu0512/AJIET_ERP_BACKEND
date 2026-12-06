@@ -14,7 +14,9 @@ async function setupExtracurricular() {
         'Sports',
         'Culturals',
         'Workshop/Training',
-        'Others'
+        'Others',
+        'Technical Activities',
+        'Hackathons'
       ) NOT NULL,
       other_category_title VARCHAR(150) DEFAULT NULL,
       title VARCHAR(255) NOT NULL,

@@ -1,5 +1,7 @@
 const bcrypt = require('bcryptjs');
 const db = require('../config/db');
+const { prepareExperience, calculateExperience } = require('../services/facultyExperience');
+const { prepareFacultyRegistration, visibleFacultyProfile } = require('../services/facultyRegistration');
 const { RegistrationImageError, uploadRegistrationImages, deleteRegistrationImages } = require('../services/registrationImages');
 
 exports.registerFaculty = async (req, res) => {
@@ -42,11 +44,14 @@ exports.registerFaculty = async (req, res) => {
       return res.status(400).json({ message: 'Initial password must be at least 8 characters.' });
     }
 
-    const registrationData = { ...data };
-    delete registrationData.password;
-    registrationData.facultyId = facultyId;
-    registrationData.fullName = fullName;
-    registrationData.email = email;
+    let registrationData;
+    try {
+      registrationData = prepareFacultyRegistration(data);
+      Object.assign(registrationData, prepareExperience({ ...data, designation }));
+      Object.assign(registrationData, { facultyId, fullName, email, title, department, designation });
+    } catch (error) {
+      return res.status(400).json({ message: error.message });
+    }
 
     const [departmentRows] = await db.query(
       `SELECT dept_code
@@ -176,7 +181,7 @@ exports.getFacultyProfile = async (req, res) => {
       ? JSON.parse(rows[0].registration_data)
       : rows[0].registration_data;
     res.set('Cache-Control', 'private, no-store');
-    return res.json({ profile: { ...profile, profilePhotoUrl: require('../services/registrationImages').getProfilePhotoUrl(rows[0].profile_photo_public_id) } });
+    return res.json({ profile: { ...visibleFacultyProfile(calculateExperience(profile)), profilePhotoUrl: require('../services/registrationImages').getProfilePhotoUrl(rows[0].profile_photo_public_id) } });
   } catch (error) {
     console.error('Faculty profile fetch error:', error);
     return res.status(500).json({ message: 'Unable to fetch faculty profile.' });

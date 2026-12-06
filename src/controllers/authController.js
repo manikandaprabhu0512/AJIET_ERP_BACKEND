@@ -19,6 +19,11 @@ exports.registerStudent = async (req, res) => {
   const uploadedIds = [];
   try {
     const data = req.body || {};
+    const parentContactType = data.parentContactType || 'Parents';
+    if (!['Parents', 'Guardian'].includes(parentContactType)) {
+      return res.status(400).json({ message: 'Select Parents or Guardian.' });
+    }
+    const isGuardian = parentContactType === 'Guardian';
     const usn = typeof data.usn === 'string' ? data.usn.trim().toUpperCase() : '';
     const email = typeof data.email === 'string' ? data.email.trim().toLowerCase() : '';
     const abcId = typeof data.abcId === 'string' ? data.abcId.trim() : '';
@@ -79,7 +84,7 @@ exports.registerStudent = async (req, res) => {
         address_line1, city, district, state, pincode, pg_owner_name, pg_contact_country_code,
         pg_contact_number, pg_address, father_name, father_occupation, father_mobile_country_code,
         father_mobile, mother_name, mother_occupation, mother_mobile_country_code, mother_mobile,
-        declaration_accepted, profile_photo_public_id, signature_public_id
+        declaration_accepted, profile_photo_public_id, signature_public_id, parent_contact_type
       ) VALUES (?)`,
       [[
         newUserId,
@@ -124,13 +129,14 @@ exports.registerStudent = async (req, res) => {
         data.fatherOccupation || '',
         data.fatherMobileCountryCode || '+91',
         data.fatherMobile || '',
-        data.motherName || '',
-        data.motherOccupation || '',
-        data.motherMobileCountryCode || '+91',
-        data.motherMobile || '',
+        isGuardian ? '' : data.motherName || '',
+        isGuardian ? '' : data.motherOccupation || '',
+        isGuardian ? '+91' : data.motherMobileCountryCode || '+91',
+        isGuardian ? '' : data.motherMobile || '',
         data.declarationAccepted !== false,
         photoPublicId,
-        signaturePublicId
+        signaturePublicId,
+        parentContactType
       ]]
     );
 
@@ -205,6 +211,9 @@ exports.login = async (req, res) => {
 
     if (userRows.length > 0) {
       const user = userRows[0];
+      if (user.role === 'faculty' && !/^[A-Z]{2}\d{4}$/.test(cleanUsername)) {
+        return res.status(400).json({ message: 'Faculty ID must be exactly 2 department letters followed by 4 digits (e.g. EC0001).' });
+      }
       const isPasswordValid = await bcrypt.compare(password, user.password_hash);
 
       if (!isPasswordValid) {
@@ -252,6 +261,9 @@ exports.login = async (req, res) => {
 
     if (facultyRows.length > 0) {
       const faculty = facultyRows[0];
+      if (!faculty.is_hod && !/^[A-Z]{2}\d{4}$/.test(cleanUsername)) {
+        return res.status(400).json({ message: 'Faculty ID must be exactly 2 department letters followed by 4 digits (e.g. EC0001).' });
+      }
       const isPasswordValid = await bcrypt.compare(password, faculty.password_hash);
 
       if (!isPasswordValid) {
