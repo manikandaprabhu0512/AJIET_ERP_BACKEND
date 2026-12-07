@@ -246,7 +246,7 @@ const getFacultySubjectAllocation = async (
   academicYear,
 ) => {
   const [rows] = await queryable.query(
-    `SELECT csa.id, csa.dept_code, d.dept_name
+    `SELECT csa.id, csa.dept_code, d.dept_name, cs.subject_name
      FROM curriculum_subject_allotments csa
      JOIN curriculum_subjects cs
        ON cs.id = csa.curriculum_subject_id
@@ -1565,6 +1565,127 @@ exports.getFacultySubjectRoster = async (req, res) => {
     console.error("Error fetching faculty subject roster:", err);
     res.status(500).json({
       message: "Failed to fetch enrolled students for this subject.",
+      error: err.message,
+    });
+  }
+};
+
+exports.getFacultyAttendanceReport = async (req, res) => {
+  try {
+    if (req.user?.role !== "faculty") {
+      return res.status(403).json({ message: "Faculty access is required." });
+    }
+
+    await ensureFacultyAssessmentTables();
+    const facultyId = String(req.user.username || "").trim().toUpperCase();
+    const subjectCode = (req.query.subject_code || "").trim().toUpperCase();
+    const semester = Number.parseInt(req.query.semester, 10);
+    const section = (req.query.section || "").trim();
+    const academicYear = (req.query.academic_year || "").trim();
+
+    if (
+      !facultyId ||
+      !subjectCode ||
+      !Number.isInteger(semester) ||
+      !section ||
+      !academicYear
+    ) {
+      return res.status(400).json({
+        message: "Academic year, semester, section, and subject are required.",
+      });
+    }
+
+    const allocation = await getFacultySubjectAllocation(
+      db,
+      facultyId,
+      subjectCode,
+      semester,
+      section,
+      academicYear,
+    );
+    if (!allocation) {
+      return res
+        .status(404)
+        .json({ message: "This subject is not assigned to the faculty." });
+    }
+
+    const students = await getRegisteredStudentsForSubject(
+      db,
+      allocation,
+      semester,
+      section,
+      academicYear,
+    );
+    const [summaryRows] = await db.query(
+      `SELECT UPPER(usn) AS usn,
+              COUNT(*) AS total_periods,
+              SUM(CASE WHEN status = 'P' THEN 1 ELSE 0 END) AS present_periods,
+              SUM(CASE WHEN status = 'A' THEN 1 ELSE 0 END) AS absent_periods,
+              ROUND(
+                100 * SUM(CASE WHEN status = 'P' THEN 1 ELSE 0 END) / NULLIF(COUNT(*), 0),
+                1
+              ) AS attendance_percentage
+       FROM faculty_attendance_records
+       WHERE academic_year = ? AND semester = ? AND section = ? AND subject_code = ?
+       GROUP BY UPPER(usn)`,
+      [academicYear, semester, section, subjectCode],
+    );
+    const [detailRows] = await db.query(
+      `SELECT DATE_FORMAT(attendance_date, '%Y-%m-%d') AS attendance_date,
+              period,
+              UPPER(usn) AS usn,
+              subject_code,
+              subject_name,
+              status
+       FROM faculty_attendance_records
+       WHERE academic_year = ? AND semester = ? AND section = ? AND subject_code = ?
+       ORDER BY attendance_date DESC, period ASC, usn ASC`,
+      [academicYear, semester, section, subjectCode],
+    );
+
+    const summaryByUsn = new Map(summaryRows.map((row) => [row.usn, row]));
+    const studentNamesByUsn = new Map(
+      students.map((student) => [student.usn, student.student_name]),
+    );
+
+    return res.json({
+      facultyId,
+      subjectCode,
+      subjectName: allocation.subject_name || "",
+      semester,
+      section,
+      academicYear,
+      students: students.map((student) => {
+        const stats = summaryByUsn.get(student.usn);
+        const totalClasses = Number(stats?.total_periods || 0);
+        const attendedClasses = Number(stats?.present_periods || 0);
+        const absentClasses = Number(stats?.absent_periods || 0);
+        return {
+          studentId: student.usn,
+          studentName: student.student_name,
+          totalClasses,
+          attendedClasses,
+          absentClasses,
+          attendancePercent:
+            stats?.attendance_percentage == null
+              ? null
+              : Number(stats.attendance_percentage),
+        };
+      }),
+      records: detailRows.map((row) => ({
+        attendanceDate: row.attendance_date,
+        period: Number(row.period),
+        usn: row.usn,
+        studentName: studentNamesByUsn.get(row.usn) || row.usn,
+        subjectCode: row.subject_code,
+        subjectName: row.subject_name || allocation.subject_name || "",
+        status: row.status === "P" ? "Present" : "Absent",
+      })),
+    });
+  } catch (err) {
+    console.error("Error fetching faculty attendance report:", err);
+    return res.status(500).json({
+      message: "Failed to fetch attendance report.",
       error: err.message,
     });
   }

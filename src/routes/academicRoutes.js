@@ -23,6 +23,7 @@ router.post('/subject-allotments', academicController.createSubjectAllotment);
 router.get('/faculty-subjects', verifyToken, academicController.getFacultyAssignedSubjects);
 router.get('/faculty-subjects/:faculty_id', verifyToken, academicController.getFacultyAssignedSubjects);
 router.get('/faculty-subject-roster', verifyToken, academicController.getFacultySubjectRoster);
+router.get('/faculty-attendance-report', verifyToken, academicController.getFacultyAttendanceReport);
 router.post('/faculty-attendance', verifyToken, academicController.submitFacultyAttendance);
 router.post('/faculty-ia-marks', verifyToken, academicController.submitFacultyIaMarks);
 
@@ -57,6 +58,10 @@ router.delete('/faculty-achievements/workshops/:id', facultyAchievementsControll
 // 7. FDP
 router.post('/faculty-achievements/fdp', facultyAchievementsController.addFdp);
 router.delete('/faculty-achievements/fdp/:id', facultyAchievementsController.deleteFdp);
+
+// 8. University Responsibilities
+router.post('/faculty-achievements/university-responsibilities', facultyAchievementsController.addUniversityResponsibility);
+router.delete('/faculty-achievements/university-responsibilities/:id', facultyAchievementsController.deleteUniversityResponsibility);
 
 // Student Academic Grades & Attendance Ledger
 router.get('/student-grades/:usn', verifyToken, academicController.getStudentGrades);

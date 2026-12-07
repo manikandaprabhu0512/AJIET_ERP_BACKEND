@@ -20,6 +20,7 @@ function formatPublication(row) {
     citations: Number(row.citations) || 0,
     isStarredCitation: Boolean(row.is_starred_citation),
     year: row.year ? Number(row.year) : (row.created_at ? new Date(row.created_at).getFullYear() : 2025),
+    documentName: row.document_name || '',
     createdAt: row.created_at
   };
 }
@@ -78,7 +79,8 @@ function formatResearch(row) {
     researchArea: row.research_area,
     researchDate: row.research_date || row.year || '',
     year: row.year || '',
-    status: row.status || 'Course File Completion',
+    status: row.status || 'Course Work Completion',
+    documentName: row.document_name || '',
     createdAt: row.created_at
   };
 }
@@ -155,6 +157,59 @@ function formatFdp(row) {
   };
 }
 
+// Helper to format University Responsibility row
+function formatUniversityResponsibility(row) {
+  return {
+    id: `UR-${row.id}`,
+    dbId: row.id,
+    facultyId: row.faculty_id,
+    academicYear: row.academic_year || '2026',
+    responsibility: row.responsibility || '',
+    fromDate: row.from_date || '',
+    toDate: row.to_date || '',
+    documentName: row.document_name || '',
+    createdAt: row.created_at
+  };
+}
+
+const ensuredDocumentColumns = new Set();
+let universityResponsibilityTableEnsured = false;
+
+async function ensureUniversityResponsibilityTable() {
+  if (universityResponsibilityTableEnsured) return;
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS faculty_university_responsibilities (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      faculty_id VARCHAR(50) NOT NULL,
+      academic_year VARCHAR(20) NOT NULL DEFAULT '2026',
+      responsibility VARCHAR(255) NOT NULL,
+      from_date VARCHAR(50) DEFAULT '',
+      to_date VARCHAR(50) DEFAULT '',
+      document_name VARCHAR(255) DEFAULT '',
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      INDEX idx_fur_fac_year (faculty_id, academic_year)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+  `);
+  universityResponsibilityTableEnsured = true;
+}
+
+async function ensureAchievementDocumentColumn(tableName, afterColumn) {
+  if (ensuredDocumentColumns.has(tableName)) return;
+  const [cols] = await db.query(
+    `SHOW COLUMNS FROM ${tableName} LIKE 'document_name'`
+  );
+  if (cols.length === 0) {
+    try {
+      await db.query(
+        `ALTER TABLE ${tableName} ADD COLUMN document_name VARCHAR(255) DEFAULT '' AFTER ${afterColumn}`
+      );
+    } catch (error) {
+      if (error.code !== 'ER_DUP_FIELDNAME') throw error;
+    }
+  }
+  ensuredDocumentColumns.add(tableName);
+}
+
 // Helper to resolve normalized faculty_id cleanly
 function resolveFacultyId(req) {
   const raw =
@@ -173,6 +228,10 @@ exports.getFacultyAchievements = async (req, res) => {
     if (!facultyId) {
       return res.status(400).json({ success: false, message: 'Faculty ID is required.' });
     }
+
+    await ensureAchievementDocumentColumn('faculty_publications', 'year');
+    await ensureAchievementDocumentColumn('faculty_research', 'status');
+    await ensureUniversityResponsibilityTable();
 
     const [pubs] = await db.query(
       `SELECT * FROM faculty_publications WHERE UPPER(faculty_id) = ? ORDER BY id DESC`,
@@ -209,6 +268,11 @@ exports.getFacultyAchievements = async (req, res) => {
       [facultyId]
     );
 
+    const [universityResponsibilities] = await db.query(
+      `SELECT * FROM faculty_university_responsibilities WHERE UPPER(faculty_id) = ? ORDER BY id DESC`,
+      [facultyId]
+    );
+
     return res.json({
       success: true,
       facultyId,
@@ -218,7 +282,8 @@ exports.getFacultyAchievements = async (req, res) => {
       research: research.map(formatResearch),
       awards: awards.map(formatAward),
       workshops: workshops.map(formatWorkshop),
-      fdp: fdp.map(formatFdp)
+      fdp: fdp.map(formatFdp),
+      universityResponsibilities: universityResponsibilities.map(formatUniversityResponsibility)
     });
   } catch (error) {
     console.error('Error fetching faculty achievements:', error);
@@ -236,12 +301,14 @@ exports.addPublication = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Title of paper, Journal/Conference name, and Author are required.' });
     }
 
+    await ensureAchievementDocumentColumn('faculty_publications', 'year');
+
     const yearVal = data.year ? parseInt(data.year, 10) : new Date().getFullYear();
 
     const [result] = await db.query(`
       INSERT INTO faculty_publications 
-      (faculty_id, academic_year, author, co_author, title_of_paper, journal_conference_name, national_or_international, publication_type, issn_isbn, doi_link, indexing, q_factor, citations, year)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (faculty_id, academic_year, author, co_author, title_of_paper, journal_conference_name, national_or_international, publication_type, issn_isbn, doi_link, indexing, q_factor, citations, year, document_name)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `, [
       facultyId,
       data.academicYear || '2026-27',
@@ -256,7 +323,8 @@ exports.addPublication = async (req, res) => {
       data.indexing || 'Scopus',
       data.qFactor || 'Q1',
       data.citations ? parseInt(data.citations, 10) : 0,
-      yearVal
+      yearVal,
+      (data.documentName || '').trim()
     ]);
 
     const [newRow] = await db.query('SELECT * FROM faculty_publications WHERE id = ?', [result.insertId]);
@@ -400,10 +468,12 @@ exports.addResearch = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Candidate Name and Research Title are required.' });
     }
 
+    await ensureAchievementDocumentColumn('faculty_research', 'status');
+
     const [result] = await db.query(`
       INSERT INTO faculty_research
-      (faculty_id, academic_year, category, scholar_name, usn, research_area, research_date, year, status)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (faculty_id, academic_year, category, scholar_name, usn, research_area, research_date, year, status, document_name)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `, [
       facultyId,
       data.academicYear || '2026-27',
@@ -413,7 +483,8 @@ exports.addResearch = async (req, res) => {
       researchTitle,
       researchDate,
       yearVal,
-      data.status || 'Course File Completion'
+      data.status || 'Course Work Completion',
+      (data.documentName || '').trim()
     ]);
 
     const [newRow] = await db.query('SELECT * FROM faculty_research WHERE id = ?', [result.insertId]);
@@ -624,5 +695,63 @@ exports.deleteFdp = async (req, res) => {
   } catch (error) {
     console.error('Error deleting FDP:', error);
     return res.status(500).json({ success: false, message: 'Failed to delete FDP record', error: error.message });
+  }
+};
+
+// 8. ADD / DELETE UNIVERSITY RESPONSIBILITY
+exports.addUniversityResponsibility = async (req, res) => {
+  try {
+    await ensureUniversityResponsibilityTable();
+    const data = req.body;
+    const facultyId = resolveFacultyId(req) || 'DEFAULT';
+    const responsibility = (data.responsibility || '').trim();
+    const fromDate = (data.fromDate || '').trim();
+    const toDate = (data.toDate || '').trim();
+
+    if (!responsibility) {
+      return res.status(400).json({ success: false, message: 'Responsibility is required.' });
+    }
+    if (!fromDate || !toDate) {
+      return res.status(400).json({ success: false, message: 'From Date and To Date are required.' });
+    }
+
+    const [result] = await db.query(`
+      INSERT INTO faculty_university_responsibilities
+      (faculty_id, academic_year, responsibility, from_date, to_date, document_name)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `, [
+      facultyId,
+      data.academicYear || String(new Date().getFullYear()),
+      responsibility,
+      fromDate,
+      toDate,
+      (data.documentName || '').trim()
+    ]);
+
+    const [newRow] = await db.query(
+      'SELECT * FROM faculty_university_responsibilities WHERE id = ?',
+      [result.insertId]
+    );
+    return res.status(201).json({
+      success: true,
+      message: 'University Responsibility saved to database.',
+      universityResponsibility: formatUniversityResponsibility(newRow[0])
+    });
+  } catch (error) {
+    console.error('Error adding university responsibility:', error);
+    return res.status(500).json({ success: false, message: 'Failed to save university responsibility', error: error.message });
+  }
+};
+
+exports.deleteUniversityResponsibility = async (req, res) => {
+  try {
+    await ensureUniversityResponsibilityTable();
+    const rawId = req.params.id;
+    const dbId = parseInt(String(rawId).replace(/^UR-/, ''), 10);
+    await db.query('DELETE FROM faculty_university_responsibilities WHERE id = ?', [dbId]);
+    return res.json({ success: true, message: 'University Responsibility deleted successfully.' });
+  } catch (error) {
+    console.error('Error deleting university responsibility:', error);
+    return res.status(500).json({ success: false, message: 'Failed to delete university responsibility', error: error.message });
   }
 };
