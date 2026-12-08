@@ -1,6 +1,11 @@
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const db = require('../config/db');
+const { createFirstLoginService } = require('../services/firstLoginOtp');
+const { sendFirstLoginOtp } = require('../services/otpMailer');
+const firstLogin = createFirstLoginService(db, sendFirstLoginOtp);
+const { createHodProfileService } = require('../services/hodProfiles');
+const hodProfiles = createHodProfileService(db);
 const { RegistrationImageError, uploadRegistrationImages, deleteRegistrationImages } = require('../services/registrationImages');
 
 // Helper to generate JWT token
@@ -187,7 +192,9 @@ exports.registerStudent = async (req, res) => {
 // 2. User login (Student USN / Faculty ID / HOD ID)
 exports.login = async (req, res) => {
   try {
+    res.set('Cache-Control', 'no-store');
     const { username, password } = req.body;
+    if (typeof username !== 'string' || typeof password !== 'string' || password.length > 256) return res.status(400).json({ message: 'Enter a valid identifier and password.' });
     const cleanUsername = username?.trim()?.toUpperCase();
 
     if (!cleanUsername || !password) {
@@ -220,12 +227,11 @@ exports.login = async (req, res) => {
         return res.status(401).json({ message: 'Invalid credentials. Incorrect password.' });
       }
 
-      const token = generateToken(user);
+
       const requiresFirstTimeFlow = Boolean(user.is_first_login);
 
-      return res.json({
+      const response = {
         message: 'Login successful.',
-        token,
         requiresFirstTimeFlow,
         user: {
           id: user.id,
@@ -245,7 +251,16 @@ exports.login = async (req, res) => {
           currentSemester: user.current_semester || 'Semester 1',
           academicYear: user.academic_year || '2026-27'
         }
-      });
+      };
+      if (requiresFirstTimeFlow && ['student', 'faculty', 'hod'].includes(response.user.role)) {
+        return res.json(await firstLogin.start(response.user, 'users', user.password_hash));
+      }
+      if (response.user.role === 'hod') {
+        const setup = await hodProfiles.prepareLogin(response.user);
+        if (setup.requiresProfileCompletion) return res.json(setup);
+        response.user = setup.user;
+      }
+      return res.json({ ...response, token: generateToken(response.user) });
     }
 
     // B. Check faculty / HOD table
@@ -271,6 +286,10 @@ exports.login = async (req, res) => {
       }
 
       const role = faculty.is_hod ? 'hod' : 'faculty';
+      if (role === 'hod') {
+        const [[profile]] = await db.query('SELECT is_active FROM hod_profiles WHERE faculty_id = ?', [faculty.faculty_id]);
+        if (profile && !profile.is_active) return res.status(403).json({ message: 'This HOD account is inactive. Please contact the administrator.' });
+      }
       const userPayload = {
         id: faculty.faculty_id,
         username: faculty.faculty_id,
@@ -278,12 +297,11 @@ exports.login = async (req, res) => {
         role: role
       };
 
-      const token = generateToken(userPayload);
+
       const requiresFirstTimeFlow = Boolean(faculty.is_first_login);
 
-      return res.json({
+      const response = {
         message: 'Login successful.',
-        token,
         requiresFirstTimeFlow,
         user: {
           id: faculty.faculty_id,
@@ -299,13 +317,22 @@ exports.login = async (req, res) => {
           deptCode: faculty.dept_code,
           deptName: faculty.dept_name
         }
-      });
+      };
+      if (requiresFirstTimeFlow && ['faculty', 'hod'].includes(role)) {
+        return res.json(await firstLogin.start(response.user, 'faculty', faculty.password_hash));
+      }
+      if (response.user.role === 'hod') {
+        const setup = await hodProfiles.prepareLogin(response.user);
+        if (setup.requiresProfileCompletion) return res.json(setup);
+        response.user = setup.user;
+      }
+      return res.json({ ...response, token: generateToken(response.user) });
     }
 
     return res.status(401).json({ message: 'Invalid credentials. User not found.' });
   } catch (error) {
-    console.error('Login error:', error);
-    res.status(500).json({ message: 'Server error during login.', error: error.message });
+    console.error('Login failed:', error.code || error.status || 'unexpected');
+    res.status(error.status || 500).json({ message: error.status ? error.message : 'Server error during login.' });
   }
 };
 
@@ -317,6 +344,13 @@ exports.updatePassword = async (req, res) => {
 
     if (!cleanUsername || !newPassword) {
       return res.status(400).json({ message: 'Username and new password are required.' });
+    }
+
+    // Student/faculty/HOD password changes must use the verified first-login grant.
+    const [protectedUsers] = await db.query("SELECT id FROM users WHERE UPPER(username) = ? AND role IN ('student', 'faculty', 'hod')", [cleanUsername]);
+    const [protectedFaculty] = await db.query('SELECT faculty_id FROM faculty WHERE UPPER(faculty_id) = ?', [cleanUsername]);
+    if (protectedUsers.length || protectedFaculty.length) {
+      return res.status(403).json({ message: 'Email verification is required. Complete the first-login flow; password recovery is not yet available.' });
     }
 
     const salt = await bcrypt.genSalt(10);
@@ -369,3 +403,23 @@ exports.getProfile = async (req, res) => {
     res.status(500).json({ message: 'Failed to fetch student profile.', error: error.message });
   }
 };
+
+// These tokens are opaque, purpose-limited challenges, never dashboard JWTs.
+for (const [name, operation] of Object.entries({
+  resendFirstLoginOtp: req => firstLogin.resend(req.body.challengeToken),
+  verifyFirstLoginOtp: req => firstLogin.verify(req.body.challengeToken, req.body.otp),
+  completeFirstLogin: async req => {
+    const user = await firstLogin.complete(req.body.challengeToken, req.body.passwordToken, req.body.newPassword);
+    if (user.role === 'hod') return hodProfiles.prepareLogin(user);
+    return { user, token: generateToken(user), message: 'Password updated successfully.' };
+  },
+})) {
+  exports[name] = async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    try { res.json(await operation(req)); }
+    catch (error) {
+      console.error('First login failed:', error.code || error.status || 'unexpected');
+      res.status(error.status || 500).json({ message: error.status ? error.message : 'Unable to complete first login. Please try again.' });
+    }
+  };
+}

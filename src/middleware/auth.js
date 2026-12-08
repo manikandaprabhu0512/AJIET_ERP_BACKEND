@@ -1,6 +1,7 @@
 const jwt = require('jsonwebtoken');
+const db = require('../config/db');
 
-module.exports = function verifyToken(req, res, next) {
+module.exports = async function verifyToken(req, res, next) {
   const authHeader = req.headers['authorization'];
   if (!authHeader) {
     return res.status(401).json({ message: 'Access denied. No authorization header provided.' });
@@ -14,9 +15,23 @@ module.exports = function verifyToken(req, res, next) {
   const token = parts[1];
   try {
     const decoded = jwt.verify(token, process.env.JWT_SECRET || 'ajiet_super_secret_jwt_key_2026_secure');
+    if (decoded.role === 'hod') {
+      const [[hod]] = await db.query(`SELECT f.is_first_login, hp.is_active, hp.completed_at FROM faculty f
+        JOIN hod_profiles hp ON hp.faculty_id = f.faculty_id WHERE f.faculty_id = ? AND f.is_hod = TRUE`, [decoded.username]);
+      if (!hod || hod.is_first_login || !hod.is_active || !hod.completed_at) return res.status(403).json({ message: 'Complete HOD verification and profile setup before accessing the portal.' });
+    }
+    if (['student', 'faculty'].includes(decoded.role)) {
+      const [rows] = await db.query('SELECT is_first_login FROM users WHERE id = ? AND username = ? AND role = ?', [decoded.id, decoded.username, decoded.role]);
+      let account = rows[0];
+      if (!account && decoded.role === 'faculty') {
+        const [faculty] = await db.query('SELECT is_first_login FROM faculty WHERE faculty_id = ? AND is_hod = FALSE', [decoded.username]);
+        account = faculty[0];
+      }
+      if (!account || account.is_first_login) return res.status(403).json({ message: 'Complete email verification and change your initial password before accessing the portal.' });
+    }
     req.user = decoded;
     next();
   } catch (err) {
-    return res.status(403).json({ message: 'Invalid or expired token.', error: err.message });
+    return res.status(403).json({ message: 'Invalid or expired session. Please log in again.' });
   }
 };
