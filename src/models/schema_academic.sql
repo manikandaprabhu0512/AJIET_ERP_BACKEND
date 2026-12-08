@@ -56,7 +56,7 @@ CREATE TABLE IF NOT EXISTS curriculum_subjects (
   dept_code VARCHAR(10) NOT NULL,
   scheme_year CHAR(2) NOT NULL,
   semester TINYINT UNSIGNED NOT NULL,
-  subject_number TINYINT UNSIGNED NOT NULL,
+  subject_number INT UNSIGNED NOT NULL,
   subject_code VARCHAR(20) NOT NULL,
   subject_name VARCHAR(200) NOT NULL,
   subject_category VARCHAR(40) NOT NULL,

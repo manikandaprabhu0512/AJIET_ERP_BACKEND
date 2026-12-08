@@ -1,4 +1,5 @@
 const db = require("../config/db");
+const { attendanceClock, attendanceWindowError } = require('../services/attendanceWindow');
 const ensureFacultyIaExternalColumn = require("../models/ensureFacultyIaExternalColumn");
 const subjectCategories = [
   "PCC",
@@ -8,44 +9,7 @@ const subjectCategories = [
   "Non-Credit",
 ];
 const studentPageSizes = [10, 25, 50, 100];
-const facultyDepartmentAliases = {
-  BSH: [
-    "Basic Science & Humanities (Physics)",
-    "Basic Science & Humanities (Chemistry)",
-    "Basic Science & Humanities (Mathematics)",
-  ],
-  MBA: ["Master of Business Administration (MBA)"],
-  MCA: ["Master of Computer Applications (MCA)"],
-};
-
-const getFacultyDepartmentFilter = (deptCode) => {
-  const aliases = facultyDepartmentAliases[deptCode] || [];
-  const aliasFilter = aliases.length
-    ? ` OR UPPER(TRIM(fp.department)) IN (${aliases.map(() => "?").join(", ")})`
-    : "";
-
-  return {
-    sql: `(UPPER(TRIM(fp.department)) = UPPER(TRIM(d.dept_name))${aliasFilter})`,
-    values: aliases.map((department) => department.toUpperCase()),
-  };
-};
-
-const getStudentBranchValues = (deptCode, deptName) => {
-  const departmentNames = [
-    deptName,
-    ...(facultyDepartmentAliases[deptCode] || []),
-  ];
-
-  return [
-    ...new Set(
-      departmentNames.flatMap((name) => [
-        name,
-        `B.E. in ${name}`,
-        `B.E in ${name}`,
-      ]).map((name) => name.trim().toUpperCase()),
-    ),
-  ];
-};
+const { getStudentBranchValues, getFacultyDepartmentFilter } = require("../services/departmentScope");
 
 let facultyAssessmentTablesPromise;
 const ensureFacultyAssessmentTables = async () => {
@@ -769,146 +733,11 @@ exports.createCurriculumSubject = async (req, res) => {
       .toUpperCase();
     const schemeYear = String(req.body.schemeYear || "").trim();
     const semester = Number(req.body.semester);
-    const subjectNumber = Number(req.body.subjectNumber);
+    const subjectCode = String(req.body.subjectCode || "").trim().toUpperCase();
     const subjectName = String(req.body.subjectName || "").trim();
     const subjectCategory = String(req.body.subjectCategory || "").trim();
     const teachingHours = Number(req.body.teachingHours);
     const credits = Number(req.body.credits);
-
-    if (
-      !deptCode ||
-      !/^\d{2}$/.test(schemeYear) ||
-      !Number.isInteger(semester) ||
-      semester < 1 ||
-      semester > 8 ||
-      !Number.isInteger(subjectNumber) ||
-      subjectNumber < 1 ||
-      subjectNumber > 9
-    ) {
-      return res.status(400).json({
-        message:
-          "Department, a two-digit scheme year, semester 1-8, and subject number 1-9 are required.",
-      });
-    }
-    if (!subjectName || subjectName.length > 200) {
-      return res.status(400).json({
-        message:
-          "Subject name is required and must be 200 characters or fewer.",
-      });
-    }
-    if (!subjectCategories.includes(subjectCategory)) {
-      return res
-        .status(400)
-        .json({ message: "Select a valid subject category." });
-    }
-    if (!Number.isInteger(teachingHours) || teachingHours < 1) {
-      return res
-        .status(400)
-        .json({ message: "Teaching hours must be a positive whole number." });
-    }
-    if (!Number.isInteger(credits) || credits < 0) {
-      return res
-        .status(400)
-        .json({ message: "Credits must be a non-negative whole number." });
-    }
-
-    const subjectCode = `${schemeYear}${deptCode}${semester}${subjectNumber}`;
-    if (subjectCode.length > 20) {
-      return res.status(400).json({
-        message: "Generated subject code exceeds the maximum length.",
-      });
-    }
-
-    connection = await db.getConnection();
-    await connection.beginTransaction();
-    await connection.query(
-      `INSERT INTO curriculum_schemes (dept_code, scheme_year)
-       VALUES (?, ?)
-       ON DUPLICATE KEY UPDATE scheme_year = VALUES(scheme_year)`,
-      [deptCode, schemeYear],
-    );
-    const [result] = await connection.query(
-      `INSERT INTO curriculum_subjects
-         (dept_code, scheme_year, semester, subject_number, subject_code,
-          subject_name, subject_category, teaching_hours, credits)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        deptCode,
-        schemeYear,
-        semester,
-        subjectNumber,
-        subjectCode,
-        subjectName,
-        subjectCategory,
-        teachingHours,
-        credits,
-      ],
-    );
-    await connection.commit();
-
-    res.status(201).json({
-      message: "Curriculum subject added successfully.",
-      subject: {
-        id: result.insertId,
-        dept_code: deptCode,
-        scheme_year: schemeYear,
-        semester,
-        subject_number: subjectNumber,
-        subject_code: subjectCode,
-        subject_name: subjectName,
-        subject_category: subjectCategory,
-        teaching_hours: teachingHours,
-        credits,
-      },
-    });
-  } catch (err) {
-    if (connection) await connection.rollback();
-    if (err.code === "ER_DUP_ENTRY") {
-      return res.status(409).json({
-        message:
-          "That subject number or generated subject code already exists for this scheme and semester.",
-      });
-    }
-    console.error("Error creating curriculum subject:", err);
-    res.status(500).json({
-      message: "Failed to add curriculum subject",
-      error: err.message,
-    });
-  } finally {
-    if (connection) connection.release();
-  }
-};
-
-exports.getCurriculumSchemes = async (req, res) => {
-  try {
-    const deptCode = String(req.query.dept || "")
-      .trim()
-      .toUpperCase();
-    if (!deptCode) {
-      return res.status(400).json({ message: "Department code is required." });
-    }
-
-    const [rows] = await db.query(
-      "SELECT scheme_year FROM curriculum_schemes WHERE dept_code = ? ORDER BY scheme_year DESC",
-      [deptCode],
-    );
-    res.json({ schemes: rows.map((row) => row.scheme_year) });
-  } catch (err) {
-    console.error("Error fetching curriculum schemes:", err);
-    res.status(500).json({
-      message: "Failed to fetch curriculum schemes",
-      error: err.message,
-    });
-  }
-};
-
-exports.getCurriculumSubjects = async (req, res) => {
-  try {
-    const deptCode = String(req.query.dept || "")
-      .trim()
-      .toUpperCase();
-    const schemeYear = String(req.query.schemeYear || "").trim();
-    const semester = Number(req.query.semester);
 
     if (
       !deptCode ||
@@ -922,54 +751,6 @@ exports.getCurriculumSubjects = async (req, res) => {
           "Department, a two-digit scheme year, and semester 1-8 are required.",
       });
     }
-
-    const [rows] = await db.query(
-      `SELECT id, dept_code, scheme_year, semester, subject_number, subject_code,
-              subject_name, subject_category, teaching_hours, credits
-       FROM curriculum_subjects
-       WHERE dept_code = ? AND scheme_year = ? AND semester = ?
-       ORDER BY subject_number ASC`,
-      [deptCode, schemeYear, semester],
-    );
-    res.json({ subjects: rows });
-  } catch (err) {
-    console.error("Error fetching curriculum subjects:", err);
-    res.status(500).json({
-      message: "Failed to fetch curriculum subjects",
-      error: err.message,
-    });
-  }
-};
-
-exports.createCurriculumSubject = async (req, res) => {
-  let connection;
-  try {
-    const deptCode = String(req.body.deptCode || "")
-      .trim()
-      .toUpperCase();
-    const schemeYear = String(req.body.schemeYear || "").trim();
-    const semester = Number(req.body.semester);
-    const subjectNumber = Number(req.body.subjectNumber);
-    const subjectName = String(req.body.subjectName || "").trim();
-    const subjectCategory = String(req.body.subjectCategory || "").trim();
-    const teachingHours = Number(req.body.teachingHours);
-    const credits = Number(req.body.credits);
-
-    if (
-      !deptCode ||
-      !/^\d{2}$/.test(schemeYear) ||
-      !Number.isInteger(semester) ||
-      semester < 1 ||
-      semester > 8 ||
-      !Number.isInteger(subjectNumber) ||
-      subjectNumber < 1 ||
-      subjectNumber > 9
-    ) {
-      return res.status(400).json({
-        message:
-          "Department, a two-digit scheme year, semester 1-8, and subject number 1-9 are required.",
-      });
-    }
     if (!subjectName || subjectName.length > 200) {
       return res.status(400).json({
         message:
@@ -992,10 +773,9 @@ exports.createCurriculumSubject = async (req, res) => {
         .json({ message: "Credits must be a non-negative whole number." });
     }
 
-    const subjectCode = `${schemeYear}${deptCode}${semester}${subjectNumber}`;
-    if (subjectCode.length > 20) {
+    if (!/^[A-Z0-9][A-Z0-9._/-]{0,19}$/.test(subjectCode)) {
       return res.status(400).json({
-        message: "Generated subject code exceeds the maximum length.",
+        message: "Enter a subject code up to 20 characters using letters, numbers, dots, hyphens, underscores, or slashes.",
       });
     }
 
@@ -1007,6 +787,13 @@ exports.createCurriculumSubject = async (req, res) => {
        ON DUPLICATE KEY UPDATE scheme_year = VALUES(scheme_year)`,
       [deptCode, schemeYear],
     );
+    // The scheme upsert holds its row lock until commit, serializing ordering allocation.
+    const [[sequence]] = await connection.query(
+      `SELECT COALESCE(MAX(subject_number), 0) + 1 AS nextNumber FROM curriculum_subjects
+       WHERE dept_code = ? AND scheme_year = ? AND semester = ?`,
+      [deptCode, schemeYear, semester],
+    );
+    const subjectNumber = Number(sequence.nextNumber);
     const [result] = await connection.query(
       `INSERT INTO curriculum_subjects
          (dept_code, scheme_year, semester, subject_number, subject_code,
@@ -1046,7 +833,7 @@ exports.createCurriculumSubject = async (req, res) => {
     if (err.code === "ER_DUP_ENTRY") {
       return res.status(409).json({
         message:
-          "That subject number or generated subject code already exists for this scheme and semester.",
+          "That subject code already exists. Enter a unique subject code.",
       });
     }
     console.error("Error creating curriculum subject:", err);
@@ -1456,6 +1243,10 @@ exports.getFacultySubjectRoster = async (req, res) => {
       });
     }
 
+    if (attendanceDate > attendanceClock().date) {
+      return res.status(400).json({ message: 'Attendance cannot be fetched for a future date.' });
+    }
+
     const allocation = await getFacultySubjectAllocation(
       db,
       facultyId,
@@ -1611,6 +1402,9 @@ exports.submitFacultyAttendance = async (req, res) => {
           "Subject, academic year, semester, section, date, period, and attendance records are required.",
       });
     }
+
+    const windowError = attendanceWindowError(attendanceDate, period);
+    if (windowError) return res.status(400).json({ message: windowError });
 
     const allocation = await getFacultySubjectAllocation(
       db,
