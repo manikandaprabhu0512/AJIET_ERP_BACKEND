@@ -22,10 +22,22 @@ async function createFacultyAchievementsTables() {
       citations INT DEFAULT 0,
       is_starred_citation BOOLEAN DEFAULT FALSE,
       year INT DEFAULT NULL,
+      document_name VARCHAR(255) DEFAULT '',
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
       INDEX idx_fp_fac_year (faculty_id, academic_year)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
   `);
+  {
+    const [pubDocCol] = await db.query(
+      "SHOW COLUMNS FROM faculty_publications LIKE 'document_name'"
+    );
+    if (pubDocCol.length === 0) {
+      await db.query(
+        "ALTER TABLE faculty_publications ADD COLUMN document_name VARCHAR(255) DEFAULT '' AFTER year"
+      );
+      console.log('✅ Added document_name column to faculty_publications.');
+    }
+  }
   console.log('✅ faculty_publications table ready.');
 
   // 2. Patents Table
@@ -81,20 +93,25 @@ async function createFacultyAchievementsTables() {
       research_area TEXT NOT NULL,
       research_date VARCHAR(50) DEFAULT '',
       year VARCHAR(50) DEFAULT '',
-      status VARCHAR(100) NOT NULL DEFAULT 'Course File Completion',
+      status VARCHAR(100) NOT NULL DEFAULT 'Course Work Completion',
+      document_name VARCHAR(255) DEFAULT '',
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
       INDEX idx_fres_fac_year (faculty_id, academic_year)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
   `);
 
-  const [resDateCols] = await db.query(
-    `SHOW COLUMNS FROM faculty_research LIKE 'research_date'`
-  );
-  if (resDateCols.length === 0) {
-    await db.query(
-      `ALTER TABLE faculty_research ADD COLUMN research_date VARCHAR(50) DEFAULT '' AFTER research_area`
+  for (const [col, def] of [
+    ['research_date', "VARCHAR(50) DEFAULT '' AFTER research_area"],
+    ['document_name', "VARCHAR(255) DEFAULT '' AFTER status"]
+  ]) {
+    const [resCols] = await db.query(
+      'SHOW COLUMNS FROM faculty_research LIKE ?',
+      [col]
     );
-    console.log('✅ Added research_date column to faculty_research.');
+    if (resCols.length === 0) {
+      await db.query(`ALTER TABLE faculty_research ADD COLUMN ${col} ${def}`);
+      console.log(`✅ Added ${col} column to faculty_research.`);
+    }
   }
   console.log('✅ faculty_research table ready.');
 
@@ -179,6 +196,22 @@ async function createFacultyAchievementsTables() {
     }
   }
   console.log('✅ faculty_fdp table ready.');
+
+  // 8. University Responsibility Table
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS faculty_university_responsibilities (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      faculty_id VARCHAR(50) NOT NULL,
+      academic_year VARCHAR(20) NOT NULL DEFAULT '2026',
+      responsibility VARCHAR(255) NOT NULL,
+      from_date VARCHAR(50) DEFAULT '',
+      to_date VARCHAR(50) DEFAULT '',
+      document_name VARCHAR(255) DEFAULT '',
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      INDEX idx_fur_fac_year (faculty_id, academic_year)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+  `);
+  console.log('✅ faculty_university_responsibilities table ready.');
 
   console.log('🎉 All faculty achievement tables are ready (no static seed data inserted).');
   process.exit(0);
