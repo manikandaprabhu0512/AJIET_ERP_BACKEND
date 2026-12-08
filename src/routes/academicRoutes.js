@@ -23,6 +23,7 @@ router.get('/subjects', academicController.getSubjects);
 router.get('/curriculum-schemes', academicController.getCurriculumSchemes);
 router.get('/curriculum-subjects', academicController.getCurriculumSubjects);
 router.post('/curriculum-subjects', academicController.createCurriculumSubject);
+router.put('/curriculum-subjects/:id', academicController.updateCurriculumSubject);
 router.get('/allocations', academicController.getAllocations);
 router.post('/allocate', academicController.saveAllocations);
 router.get('/subject-allotments', academicController.getSubjectAllotments);
@@ -37,6 +38,8 @@ router.get('/faculty-subject-roster', verifyToken, academicController.getFaculty
 router.get('/faculty-attendance-report', verifyToken, academicController.getFacultyAttendanceReport);
 router.post('/faculty-attendance', verifyToken, academicController.submitFacultyAttendance);
 router.post('/faculty-ia-marks', verifyToken, academicController.submitFacultyIaMarks);
+router.get('/faculty-lesson-plan', verifyToken, academicController.getFacultyLessonPlan);
+router.post('/faculty-lesson-plan', verifyToken, academicController.submitFacultyLessonPlan);
 
 // Faculty Achievements & Professional Portfolio (All 7 dynamic pill tabs)
 router.get('/faculty-achievements', facultyAchievementsController.getFacultyAchievements);

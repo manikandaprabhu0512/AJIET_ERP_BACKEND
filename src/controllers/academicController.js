@@ -10,6 +10,7 @@ const subjectCategories = [
 ];
 const studentPageSizes = [10, 25, 50, 100];
 const { getStudentBranchValues, getFacultyDepartmentFilter } = require("../services/departmentScope");
+const { buildStudentAcademicSummary } = require("../services/studentGpa");
 
 let facultyAssessmentTablesPromise;
 const ensureFacultyAssessmentTables = async () => {
@@ -27,6 +28,7 @@ const ensureFacultyAssessmentTables = async () => {
           subject_name VARCHAR(200) NOT NULL DEFAULT '',
           attendance_date DATE NOT NULL,
           period TINYINT UNSIGNED NOT NULL,
+          session_type VARCHAR(20) NOT NULL DEFAULT '',
           status CHAR(1) NOT NULL,
           created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
           updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -65,6 +67,36 @@ const ensureFacultyAssessmentTables = async () => {
           INDEX idx_faculty_ia_student (usn, semester, academic_year)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
       `);
+      await db.query(`
+        CREATE TABLE IF NOT EXISTS faculty_lesson_plans (
+          id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+          faculty_id VARCHAR(50) NOT NULL,
+          dept_code VARCHAR(30) NOT NULL DEFAULT '',
+          academic_year VARCHAR(20) NOT NULL,
+          semester TINYINT UNSIGNED NOT NULL,
+          section VARCHAR(30) NOT NULL,
+          subject_code VARCHAR(30) NOT NULL,
+          subject_name VARCHAR(200) NOT NULL DEFAULT '',
+          session_type VARCHAR(20) NOT NULL DEFAULT 'Theory',
+          total_hours SMALLINT UNSIGNED NOT NULL,
+          syllabus_file_name VARCHAR(255) NOT NULL DEFAULT '',
+          entries_json LONGTEXT NOT NULL,
+          hod_status VARCHAR(30) NOT NULL DEFAULT 'Submitted',
+          submitted_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          UNIQUE KEY uq_faculty_lesson_plan
+            (faculty_id, academic_year, semester, section, subject_code, session_type),
+          INDEX idx_faculty_lesson_plan_dept (dept_code, academic_year, semester)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+      `);
+      const [sessionTypeCols] = await db.query(
+        "SHOW COLUMNS FROM faculty_attendance_records LIKE 'session_type'",
+      );
+      if (sessionTypeCols.length === 0) {
+        await db.query(
+          "ALTER TABLE faculty_attendance_records ADD COLUMN session_type VARCHAR(20) NOT NULL DEFAULT '' AFTER period",
+        );
+      }
       await ensureFacultyIaExternalColumn(db);
       for (const [column, definition] of [
         ["attendance_i", "DECIMAL(5,2) DEFAULT NULL"],
@@ -725,59 +757,84 @@ exports.getCurriculumSubjects = async (req, res) => {
   }
 };
 
+function validateCurriculumSubjectPayload(body = {}) {
+  const deptCode = String(body.deptCode || "")
+    .trim()
+    .toUpperCase();
+  const schemeYear = String(body.schemeYear || "").trim();
+  const semester = Number(body.semester);
+  const subjectCode = String(body.subjectCode || "")
+    .trim()
+    .toUpperCase();
+  const subjectName = String(body.subjectName || "").trim();
+  const subjectCategory = String(body.subjectCategory || "").trim();
+  const teachingHours = Number(body.teachingHours);
+  const credits = Number(body.credits);
+
+  if (
+    !deptCode ||
+    !/^\d{2}$/.test(schemeYear) ||
+    !Number.isInteger(semester) ||
+    semester < 1 ||
+    semester > 8
+  ) {
+    return {
+      error:
+        "Department, a two-digit scheme year, and semester 1-8 are required.",
+    };
+  }
+  if (!subjectName || subjectName.length > 200) {
+    return {
+      error: "Subject name is required and must be 200 characters or fewer.",
+    };
+  }
+  if (!subjectCategories.includes(subjectCategory)) {
+    return { error: "Select a valid subject category." };
+  }
+  if (!Number.isInteger(teachingHours) || teachingHours < 1) {
+    return { error: "Teaching hours must be a positive whole number." };
+  }
+  if (!Number.isInteger(credits) || credits < 0) {
+    return { error: "Credits must be a non-negative whole number." };
+  }
+  if (!/^[A-Z0-9][A-Z0-9._/-]{0,19}$/.test(subjectCode)) {
+    return {
+      error:
+        "Enter a subject code up to 20 characters using letters, numbers, dots, hyphens, underscores, or slashes.",
+    };
+  }
+
+  return {
+    value: {
+      deptCode,
+      schemeYear,
+      semester,
+      subjectCode,
+      subjectName,
+      subjectCategory,
+      teachingHours,
+      credits,
+    },
+  };
+}
+
 exports.createCurriculumSubject = async (req, res) => {
   let connection;
   try {
-    const deptCode = String(req.body.deptCode || "")
-      .trim()
-      .toUpperCase();
-    const schemeYear = String(req.body.schemeYear || "").trim();
-    const semester = Number(req.body.semester);
-    const subjectCode = String(req.body.subjectCode || "").trim().toUpperCase();
-    const subjectName = String(req.body.subjectName || "").trim();
-    const subjectCategory = String(req.body.subjectCategory || "").trim();
-    const teachingHours = Number(req.body.teachingHours);
-    const credits = Number(req.body.credits);
-
-    if (
-      !deptCode ||
-      !/^\d{2}$/.test(schemeYear) ||
-      !Number.isInteger(semester) ||
-      semester < 1 ||
-      semester > 8
-    ) {
-      return res.status(400).json({
-        message:
-          "Department, a two-digit scheme year, and semester 1-8 are required.",
-      });
+    const validated = validateCurriculumSubjectPayload(req.body);
+    if (validated.error) {
+      return res.status(400).json({ message: validated.error });
     }
-    if (!subjectName || subjectName.length > 200) {
-      return res.status(400).json({
-        message:
-          "Subject name is required and must be 200 characters or fewer.",
-      });
-    }
-    if (!subjectCategories.includes(subjectCategory)) {
-      return res
-        .status(400)
-        .json({ message: "Select a valid subject category." });
-    }
-    if (!Number.isInteger(teachingHours) || teachingHours < 1) {
-      return res
-        .status(400)
-        .json({ message: "Teaching hours must be a positive whole number." });
-    }
-    if (!Number.isInteger(credits) || credits < 0) {
-      return res
-        .status(400)
-        .json({ message: "Credits must be a non-negative whole number." });
-    }
-
-    if (!/^[A-Z0-9][A-Z0-9._/-]{0,19}$/.test(subjectCode)) {
-      return res.status(400).json({
-        message: "Enter a subject code up to 20 characters using letters, numbers, dots, hyphens, underscores, or slashes.",
-      });
-    }
+    const {
+      deptCode,
+      schemeYear,
+      semester,
+      subjectCode,
+      subjectName,
+      subjectCategory,
+      teachingHours,
+      credits,
+    } = validated.value;
 
     connection = await db.getConnection();
     await connection.beginTransaction();
@@ -839,6 +896,145 @@ exports.createCurriculumSubject = async (req, res) => {
     console.error("Error creating curriculum subject:", err);
     res.status(500).json({
       message: "Failed to add curriculum subject",
+      error: err.message,
+    });
+  } finally {
+    if (connection) connection.release();
+  }
+};
+
+exports.updateCurriculumSubject = async (req, res) => {
+  let connection;
+  try {
+    const subjectId = Number(req.params.id);
+    if (!Number.isInteger(subjectId) || subjectId <= 0) {
+      return res.status(400).json({ message: "Valid subject ID is required." });
+    }
+
+    const validated = validateCurriculumSubjectPayload(req.body);
+    if (validated.error) {
+      return res.status(400).json({ message: validated.error });
+    }
+    const {
+      deptCode,
+      schemeYear,
+      semester,
+      subjectCode,
+      subjectName,
+      subjectCategory,
+      teachingHours,
+      credits,
+    } = validated.value;
+
+    connection = await db.getConnection();
+    await connection.beginTransaction();
+
+    const [[existing]] = await connection.query(
+      `SELECT id, dept_code, scheme_year, semester, subject_number, subject_code, subject_name
+       FROM curriculum_subjects
+       WHERE id = ?
+       FOR UPDATE`,
+      [subjectId],
+    );
+
+    if (!existing) {
+      await connection.rollback();
+      return res.status(404).json({ message: "Curriculum subject not found." });
+    }
+
+    const effectiveDept = String(existing.dept_code || deptCode).trim().toUpperCase();
+    await connection.query(
+      `INSERT INTO curriculum_schemes (dept_code, scheme_year)
+       VALUES (?, ?)
+       ON DUPLICATE KEY UPDATE scheme_year = VALUES(scheme_year)`,
+      [effectiveDept, schemeYear],
+    );
+
+    const bucketChanged =
+      existing.scheme_year !== schemeYear ||
+      Number(existing.semester) !== semester;
+    let subjectNumber = Number(existing.subject_number);
+    if (bucketChanged) {
+      const [[sequence]] = await connection.query(
+        `SELECT COALESCE(MAX(subject_number), 0) + 1 AS nextNumber
+         FROM curriculum_subjects
+         WHERE dept_code = ? AND scheme_year = ? AND semester = ?`,
+        [effectiveDept, schemeYear, semester],
+      );
+      subjectNumber = Number(sequence.nextNumber);
+    }
+
+    await connection.query(
+      `UPDATE curriculum_subjects
+       SET scheme_year = ?, semester = ?, subject_number = ?, subject_code = ?,
+           subject_name = ?, subject_category = ?, teaching_hours = ?, credits = ?
+       WHERE id = ?`,
+      [
+        schemeYear,
+        semester,
+        subjectNumber,
+        subjectCode,
+        subjectName,
+        subjectCategory,
+        teachingHours,
+        credits,
+        subjectId,
+      ],
+    );
+
+    if (
+      existing.subject_code !== subjectCode ||
+      existing.subject_name !== subjectName ||
+      Number(existing.semester) !== semester
+    ) {
+      for (const table of ["faculty_attendance_records", "faculty_ia_marks"]) {
+        try {
+          await connection.query(
+            `UPDATE ${table}
+             SET subject_code = ?, subject_name = ?, semester = ?
+             WHERE UPPER(subject_code) = ? AND semester = ?`,
+            [
+              subjectCode,
+              subjectName,
+              semester,
+              String(existing.subject_code || "").toUpperCase(),
+              Number(existing.semester),
+            ],
+          );
+        } catch (syncErr) {
+          if (syncErr?.code !== "ER_NO_SUCH_TABLE") throw syncErr;
+        }
+      }
+    }
+
+    await connection.commit();
+
+    return res.json({
+      message: "Curriculum subject updated successfully.",
+      subject: {
+        id: subjectId,
+        dept_code: effectiveDept,
+        scheme_year: schemeYear,
+        semester,
+        subject_number: subjectNumber,
+        subject_code: subjectCode,
+        subject_name: subjectName,
+        subject_category: subjectCategory,
+        teaching_hours: teachingHours,
+        credits,
+      },
+    });
+  } catch (err) {
+    if (connection) await connection.rollback();
+    if (err.code === "ER_DUP_ENTRY") {
+      return res.status(409).json({
+        message:
+          "That subject code already exists. Enter a unique subject code.",
+      });
+    }
+    console.error("Error updating curriculum subject:", err);
+    return res.status(500).json({
+      message: "Failed to update curriculum subject",
       error: err.message,
     });
   } finally {
@@ -1500,6 +1696,27 @@ exports.submitFacultyAttendance = async (req, res) => {
     const section = String(req.body.section || "").trim();
     const attendanceDate = String(req.body.attendanceDate || "").trim();
     const period = Number(req.body.period);
+    const rawSessionType = String(req.body.sessionType || "").trim();
+    const sessionType = ["Theory", "Lab"].includes(rawSessionType)
+      ? rawSessionType
+      : "";
+    const requestedHours =
+      sessionType === "Lab" && req.body.hours != null
+        ? Number(req.body.hours)
+        : 1;
+    if (
+      !Number.isInteger(requestedHours) ||
+      requestedHours < 1 ||
+      requestedHours > 3
+    ) {
+      return res.status(400).json({
+        message: "Lab hours must be 1, 2, or 3.",
+      });
+    }
+    const targetPeriods = Array.from(
+      { length: Math.min(requestedHours, 7 - period + 1) },
+      (_, index) => period + index,
+    );
     const submittedStudents = Array.isArray(req.body.students)
       ? req.body.students
       : [];
@@ -1574,29 +1791,34 @@ exports.submitFacultyAttendance = async (req, res) => {
     connection = await db.getConnection();
     await connection.beginTransaction();
     transactionStarted = true;
-    const placeholders = attendance
-      .map(() => "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+    const rowsToInsert = targetPeriods.flatMap((targetPeriod) =>
+      attendance.map((student) => [
+        facultyId,
+        student.usn,
+        academicYear,
+        semester,
+        section,
+        subjectCode,
+        String(req.body.subjectName || "").trim(),
+        attendanceDate,
+        targetPeriod,
+        sessionType,
+        student.status,
+      ]),
+    );
+    const placeholders = rowsToInsert
+      .map(() => "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
       .join(", ");
-    const values = attendance.flatMap((student) => [
-      facultyId,
-      student.usn,
-      academicYear,
-      semester,
-      section,
-      subjectCode,
-      String(req.body.subjectName || "").trim(),
-      attendanceDate,
-      period,
-      student.status,
-    ]);
+    const values = rowsToInsert.flat();
     await connection.query(
       `INSERT INTO faculty_attendance_records
          (faculty_id, usn, academic_year, semester, section, subject_code,
-          subject_name, attendance_date, period, status)
+          subject_name, attendance_date, period, session_type, status)
        VALUES ${placeholders}
        ON DUPLICATE KEY UPDATE
          faculty_id = VALUES(faculty_id),
          subject_name = VALUES(subject_name),
+         session_type = VALUES(session_type),
          status = VALUES(status),
          updated_at = CURRENT_TIMESTAMP`,
       values,
@@ -1910,33 +2132,37 @@ exports.getStudentGrades = async (req, res) => {
 
     const availableSemesters = semRows.map((r) => r.semester);
 
-    // Query records
-    let query = "SELECT * FROM student_academic_records WHERE UPPER(usn) = ?";
-    const params = [usn];
+    // Query all semesters from legacy records and live faculty assessments so SGPA & CGPA reflect actual DB credits & grades
+    const [allRecordRows] = await db.query(
+      "SELECT * FROM student_academic_records WHERE UPPER(usn) = ? ORDER BY semester ASC, subject_code ASC",
+      [usn],
+    );
+    const allFacultyAssessments = await getFacultyAssessments(usn);
 
-    if (semester) {
-      query += " AND semester = ?";
-      params.push(semester);
-    }
+    const selectedSem =
+      semester ||
+      (availableSemesters.length > 0 ? Number(availableSemesters[0]) : null);
 
-    query += " ORDER BY semester ASC, subject_code ASC";
+    const rows = semester
+      ? allRecordRows.filter((r) => Number(r.semester) === semester)
+      : allRecordRows;
+    const rawFacultyAssessments = semester
+      ? allFacultyAssessments.filter((a) => Number(a.semester) === semester)
+      : allFacultyAssessments;
 
-    const [rows] = await db.query(query, params);
-    const facultyAssessments = await getFacultyAssessments(usn, semester);
+    const { enrichAssessment, summary: gpaSummary } = buildStudentAcademicSummary({
+      selectedSemester: selectedSem,
+      allRecords: allRecordRows,
+      allFacultyAssessments,
+      availableSemesters,
+    });
+    const facultyAssessments = rawFacultyAssessments.map(enrichAssessment);
 
-    // Compute summary statistics if records exist
-    let totalCredits = 0;
-    let totalCreditPoints = 0;
     let attendanceSum = 0;
-
     rows.forEach((r) => {
-      totalCredits += Number(r.credits) || 0;
-      totalCreditPoints += Number(r.credit_point) || 0;
       attendanceSum += Number(r.final_attendance) || 0;
     });
 
-    const sgpa =
-      totalCredits > 0 ? (totalCreditPoints / totalCredits).toFixed(2) : "0.00";
     const avgAttendance =
       rows.length > 0 ? (attendanceSum / rows.length).toFixed(1) : "0.0";
     const facultyAttendanceRecords = facultyAssessments.filter(
@@ -1955,17 +2181,16 @@ exports.getStudentGrades = async (req, res) => {
     res.json({
       usn,
       availableSemesters,
-      selectedSemester:
-        semester ||
-        (availableSemesters.length > 0 ? availableSemesters[0] : null),
+      selectedSemester: selectedSem,
       records: rows,
       facultyAssessments,
       summary: {
-        totalCredits,
-        totalCreditPoints,
-        sgpa: parseFloat(sgpa),
+        ...gpaSummary,
         avgAttendance: parseFloat(facultyAttendanceAverage),
-        totalSubjects: rows.length,
+        totalSubjects:
+          facultyAssessments.length > 0
+            ? facultyAssessments.length
+            : rows.length,
       },
     });
   } catch (err) {
@@ -2308,5 +2533,207 @@ exports.markStudentMessageRead = async (req, res) => {
     res
       .status(500)
       .json({ message: "Failed to update notification.", error: err.message });
+  }
+};
+
+exports.getFacultyLessonPlan = async (req, res) => {
+  try {
+    if (req.user?.role !== "faculty") {
+      return res.status(403).json({ message: "Faculty access is required." });
+    }
+
+    await ensureFacultyAssessmentTables();
+    const facultyId = String(req.user.username || "").trim().toUpperCase();
+    const subjectCode = String(req.query.subject_code || "")
+      .trim()
+      .toUpperCase();
+    const semester = Number.parseInt(req.query.semester, 10);
+    const section = String(req.query.section || "").trim();
+    const academicYear = String(req.query.academic_year || "").trim();
+    const sessionType =
+      String(req.query.session_type || "Theory").trim().toUpperCase() === "LAB"
+        ? "Lab"
+        : "Theory";
+
+    if (
+      !facultyId ||
+      !subjectCode ||
+      !Number.isInteger(semester) ||
+      semester < 1 ||
+      semester > 8 ||
+      !section ||
+      !isValidAcademicYear(academicYear)
+    ) {
+      return res.status(400).json({
+        message: "Subject, semester, section, and academic year are required.",
+      });
+    }
+
+    const [rows] = await db.query(
+      `SELECT id, faculty_id, dept_code, academic_year, semester, section,
+              subject_code, subject_name, session_type, total_hours,
+              syllabus_file_name, entries_json, hod_status, submitted_at, updated_at
+       FROM faculty_lesson_plans
+       WHERE faculty_id = ? AND academic_year = ? AND semester = ?
+         AND section = ? AND subject_code = ? AND session_type = ?
+       LIMIT 1`,
+      [facultyId, academicYear, semester, section, subjectCode, sessionType],
+    );
+
+    if (rows.length === 0) {
+      return res.json({ lessonPlan: null });
+    }
+
+    const row = rows[0];
+    let entries = [];
+    try {
+      entries = JSON.parse(row.entries_json || "[]");
+    } catch {
+      entries = [];
+    }
+
+    return res.json({
+      lessonPlan: {
+        id: row.id,
+        sessionType: row.session_type,
+        totalHours: row.total_hours,
+        fileName: row.syllabus_file_name,
+        hodStatus: row.hod_status,
+        submittedAt: row.submitted_at,
+        updatedAt: row.updated_at,
+        entries,
+      },
+    });
+  } catch (err) {
+    console.error("Error fetching faculty lesson plan:", err);
+    return res.status(500).json({
+      message: "Failed to fetch lesson plan.",
+      error: err.message,
+    });
+  }
+};
+
+exports.submitFacultyLessonPlan = async (req, res) => {
+  try {
+    if (req.user?.role !== "faculty") {
+      return res.status(403).json({ message: "Faculty access is required." });
+    }
+
+    await ensureFacultyAssessmentTables();
+    const facultyId = String(req.user.username || "").trim().toUpperCase();
+    const subjectCode = String(req.body.subjectCode || "")
+      .trim()
+      .toUpperCase();
+    const academicYear = String(req.body.academicYear || "").trim();
+    const semester = Number(req.body.semester);
+    const section = String(req.body.section || "").trim();
+    const sessionType =
+      String(req.body.sessionType || "Theory").trim().toUpperCase() === "LAB"
+        ? "Lab"
+        : "Theory";
+    const fileName = String(req.body.fileName || "").trim().slice(0, 255);
+    const rawEntries = Array.isArray(req.body.entries) ? req.body.entries : [];
+
+    if (
+      !facultyId ||
+      !subjectCode ||
+      !isValidAcademicYear(academicYear) ||
+      !Number.isInteger(semester) ||
+      semester < 1 ||
+      semester > 8 ||
+      !section ||
+      rawEntries.length === 0
+    ) {
+      return res.status(400).json({
+        message:
+          "Subject, academic year, semester, section, and lesson plan entries are required.",
+      });
+    }
+
+    const allocation = await getFacultySubjectAllocation(
+      db,
+      facultyId,
+      subjectCode,
+      semester,
+      section,
+      academicYear,
+    );
+    if (!allocation) {
+      return res
+        .status(403)
+        .json({ message: "This subject is not assigned to the faculty." });
+    }
+
+    const sanitizedEntries = rawEntries
+      .map((entry, idx) => ({
+        hourNo: Number(entry.hourNo) || idx + 1,
+        sessionType,
+        moduleLabel: String(entry.moduleLabel || `Lecture ${idx + 1}`).trim(),
+        plannedTopic: String(entry.plannedTopic || "").trim(),
+        actualTopic: String(entry.actualTopic || "").trim(),
+        status: String(entry.status || "").trim(),
+        remarks: String(entry.remarks || "").trim(),
+      }))
+      .filter((entry) => entry.plannedTopic.length > 0);
+
+    if (sanitizedEntries.length === 0) {
+      return res.status(400).json({
+        message: "At least one lecture with a topic is required.",
+      });
+    }
+
+    const subjectName = String(
+      req.body.subjectName || allocation.subject_name || "",
+    ).trim();
+    const totalHours = sanitizedEntries.length;
+
+    await db.query(
+      `INSERT INTO faculty_lesson_plans
+         (faculty_id, dept_code, academic_year, semester, section, subject_code,
+          subject_name, session_type, total_hours, syllabus_file_name, entries_json,
+          hod_status, submitted_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Submitted', CURRENT_TIMESTAMP)
+       ON DUPLICATE KEY UPDATE
+         dept_code = VALUES(dept_code),
+         subject_name = VALUES(subject_name),
+         total_hours = VALUES(total_hours),
+         syllabus_file_name = VALUES(syllabus_file_name),
+         entries_json = VALUES(entries_json),
+         hod_status = 'Submitted',
+         submitted_at = CURRENT_TIMESTAMP,
+         updated_at = CURRENT_TIMESTAMP`,
+      [
+        facultyId,
+        allocation.dept_code || "",
+        academicYear,
+        semester,
+        section,
+        subjectCode,
+        subjectName,
+        sessionType,
+        totalHours,
+        fileName,
+        JSON.stringify(sanitizedEntries),
+      ],
+    );
+
+    const submittedAt = new Date().toISOString();
+    return res.status(201).json({
+      message: "Lesson plan submitted to HOD successfully.",
+      lessonPlan: {
+        sessionType,
+        totalHours,
+        fileName,
+        hodStatus: "Submitted",
+        submittedAt,
+        entries: sanitizedEntries,
+      },
+    });
+  } catch (err) {
+    console.error("Error submitting faculty lesson plan:", err);
+    return res.status(500).json({
+      message: "Failed to submit lesson plan to HOD.",
+      error: err.message,
+    });
   }
 };

@@ -38,6 +38,7 @@ function formatPatent(row) {
     applicationNumber: row.application_number,
     filedDate: row.filed_date || '',
     publishedDate: row.published_date || '',
+    grantedDate: row.granted_date || '',
     status: row.status || 'Published',
     patentType: row.patent_type || 'Utility',
     certificateName: row.certificate_name || '',
@@ -174,6 +175,24 @@ function formatUniversityResponsibility(row) {
 
 const ensuredDocumentColumns = new Set();
 let universityResponsibilityTableEnsured = false;
+let patentGrantedDateColumnEnsured = false;
+
+async function ensurePatentGrantedDateColumn() {
+  if (patentGrantedDateColumnEnsured) return;
+  const [cols] = await db.query(
+    `SHOW COLUMNS FROM faculty_patents LIKE 'granted_date'`
+  );
+  if (cols.length === 0) {
+    try {
+      await db.query(
+        `ALTER TABLE faculty_patents ADD COLUMN granted_date VARCHAR(50) DEFAULT NULL AFTER published_date`
+      );
+    } catch (error) {
+      if (error.code !== 'ER_DUP_FIELDNAME') throw error;
+    }
+  }
+  patentGrantedDateColumnEnsured = true;
+}
 
 async function ensureUniversityResponsibilityTable() {
   if (universityResponsibilityTableEnsured) return;
@@ -231,6 +250,7 @@ exports.getFacultyAchievements = async (req, res) => {
 
     await ensureAchievementDocumentColumn('faculty_publications', 'year');
     await ensureAchievementDocumentColumn('faculty_research', 'status');
+    await ensurePatentGrantedDateColumn();
     await ensureUniversityResponsibilityTable();
 
     const [pubs] = await db.query(
@@ -357,14 +377,19 @@ exports.addPatent = async (req, res) => {
     const data = req.body;
     const facultyId = resolveFacultyId(req) || 'DEFAULT';
 
-    if (!data.title || !data.applicantName || !data.applicationNumber) {
-      return res.status(400).json({ success: false, message: 'Title, Applicant Name, and Application Number are required.' });
+    if (!data.title || !data.applicantName || !data.applicationNumber || !data.publishedDate) {
+      return res.status(400).json({
+        success: false,
+        message: 'Title, Applicant Name, Application Number, and Patent Published Date are required.'
+      });
     }
+
+    await ensurePatentGrantedDateColumn();
 
     const [result] = await db.query(`
       INSERT INTO faculty_patents
-      (faculty_id, academic_year, applicant_name, co_applicant_name, title, application_number, filed_date, published_date, status, patent_type, certificate_name)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (faculty_id, academic_year, applicant_name, co_applicant_name, title, application_number, filed_date, published_date, granted_date, status, patent_type, certificate_name)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `, [
       facultyId,
       data.academicYear || '2026-27',
@@ -374,6 +399,7 @@ exports.addPatent = async (req, res) => {
       data.applicationNumber.trim(),
       data.filedDate || null,
       data.publishedDate || null,
+      data.grantedDate || null,
       data.status || 'Published',
       data.patentType || 'Utility',
       data.certificateName || ''

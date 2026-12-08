@@ -80,3 +80,34 @@ test('requires faculty ownership and a current numeric-user session', () => {
     assert.ok([401, 403].includes(app.res.code));
   }
 });
+
+test('auto-creates faculty_timetables table and retries when table is missing', async () => {
+  let tableCreated = false;
+  const db = {
+    getConnection: async () => ({
+      beginTransaction: async () => {}, commit: async () => {}, rollback: async () => {}, release() {},
+      query: async () => [[{}]],
+    }),
+    query: async (sql) => {
+      if (sql.includes('CREATE TABLE IF NOT EXISTS faculty_timetables')) {
+        tableCreated = true;
+        return [{}];
+      }
+      if (!tableCreated) {
+        const err = new Error("Table 'faculty_timetables' doesn't exist");
+        err.code = 'ER_NO_SUCH_TABLE';
+        throw err;
+      }
+      return [[undefined]];
+    },
+  };
+  const exports = {};
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'facultyTimetableController.js'), 'utf8'), {
+    exports, console: { error() {}, warn() {} },
+    require: (name) => name === '../config/db' ? db : name === '../services/timetableFiles' ? { timetableUrl: () => '' } : { RegistrationImageError },
+  });
+  const res = { status(code) { this.code = code; return this; }, json(body) { this.body = body; return this; }, set() {} };
+  await exports.getTimetable({ user: { id: 20 }, query: { academicYear: '2026-27', semester: 'Odd' } }, res);
+  assert.equal(tableCreated, true);
+  assert.equal(res.body.timetable, null);
+});
