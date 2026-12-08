@@ -3,8 +3,17 @@ const router = express.Router();
 const academicController = require('../controllers/academicController');
 const facultyAchievementsController = require('../controllers/facultyAchievementsController');
 const verifyToken = require('../middleware/auth');
+const facultyTimetableController = require('../controllers/facultyTimetableController');
+const { requireFaculty, timetableUpload } = require('../middleware/timetableUpload');
+const hodReportsController = require('../controllers/hodReportsController');
+const hodActivitiesController = require('../controllers/hodActivitiesController');
 
 // HOD & Department Endpoints
+router.get('/hod/activities/students', verifyToken, hodActivitiesController.getStudentActivities);
+router.get('/hod/activities/faculty', verifyToken, hodActivitiesController.getFacultyActivities);
+router.get('/hod/activities/students/:id/certificate', verifyToken, hodActivitiesController.getStudentCertificate);
+router.get('/hod/reports/options', verifyToken, hodReportsController.getOptions);
+router.get('/hod/reports/:category', verifyToken, hodReportsController.getReport);
 router.get('/overview', academicController.getDepartmentOverview);
 router.get('/faculties', academicController.getFaculties);
 router.get('/hod/students', verifyToken, academicController.getHodStudents);
@@ -20,6 +29,8 @@ router.get('/subject-allotments', academicController.getSubjectAllotments);
 router.post('/subject-allotments', academicController.createSubjectAllotment);
 
 // Faculty Specific Endpoints
+router.get('/faculty-timetable', verifyToken, requireFaculty, facultyTimetableController.getTimetable);
+router.post('/faculty-timetable', verifyToken, requireFaculty, timetableUpload, facultyTimetableController.saveTimetable);
 router.get('/faculty-subjects', verifyToken, academicController.getFacultyAssignedSubjects);
 router.get('/faculty-subjects/:faculty_id', verifyToken, academicController.getFacultyAssignedSubjects);
 router.get('/faculty-subject-roster', verifyToken, academicController.getFacultySubjectRoster);
