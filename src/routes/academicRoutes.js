@@ -26,7 +26,7 @@ router.post('/curriculum-subjects', academicController.createCurriculumSubject);
 router.get('/allocations', academicController.getAllocations);
 router.post('/allocate', academicController.saveAllocations);
 router.get('/subject-allotments', academicController.getSubjectAllotments);
-router.post('/subject-allotments', academicController.createSubjectAllotment);
+router.post('/subject-allotments', verifyToken, require('../middleware/requireHodAllotment'), academicController.createSubjectAllotment);
 
 // Faculty Specific Endpoints
 router.get('/faculty-timetable', verifyToken, requireFaculty, facultyTimetableController.getTimetable);
@@ -87,10 +87,19 @@ function requireActivityOwner(req, res, next) {
 router.get('/student-activities/:usn', verifyToken, requireActivityOwner, academicController.getStudentActivities);
 router.post('/student-activities/:usn', verifyToken, requireActivityOwner, academicController.addStudentActivity);
 
-// Faculty Messages & Student Notifications
-router.post('/messages', academicController.sendFacultyMessage);
-router.get('/messages/faculty/:faculty_id', academicController.getFacultyMessages);
-router.get('/messages/student/:usn', academicController.getStudentMessages);
-router.post('/messages/:message_id/read/:usn', academicController.markStudentMessageRead);
+// Authenticated, one-way faculty -> allocated students messaging.
+const messageController = require('../controllers/facultyStudentMessageController');
+const { rateLimit } = require('express-rate-limit');
+const messageSendLimit = rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, standardHeaders: 'draft-8', legacyHeaders: false, message: { message: 'Too many message requests. Please try again later.' } });
+router.get('/messages/classes', verifyToken, messageController.classes);
+router.get('/messages/classes/:allocation_id/students', verifyToken, messageController.roster);
+router.get('/messages/sent', verifyToken, messageController.sent);
+router.get('/messages/inbox', verifyToken, messageController.inbox);
+router.post('/messages', verifyToken, messageSendLimit, messageController.send);
+router.post('/messages/:message_id/read', verifyToken, messageController.read);
+// Guard legacy URLs too; they never return old global broadcasts.
+router.get('/messages/faculty/:faculty_id', verifyToken, messageController.sent);
+router.get('/messages/student/:usn', verifyToken, messageController.inbox);
+router.post('/messages/:message_id/read/:usn', verifyToken, messageController.read);
 
 module.exports = router;

@@ -24,8 +24,8 @@ function matchesImageType({ buffer, mimetype }) {
   }
 }
 
-async function uploadRegistrationImages(files, role, uploadedIds) {
-  const images = [
+async function uploadRegistrationImages(files, role, uploadedIds, { photoOnly = false, signatureOnly = false } = {}) {
+  const images = signatureOnly ? [['signature', files?.signature?.[0]]] : photoOnly ? [['photo', files?.profilePhoto?.[0]]] : [
     ['photo', files?.profilePhoto?.[0]],
     ['signature', files?.signature?.[0]],
   ];
@@ -109,4 +109,14 @@ function getProfilePhotoUrl(publicId) {
   });
 }
 
-module.exports = { RegistrationImageError, uploadRegistrationImages, deleteRegistrationImages, getProfilePhotoUrl, matchesImageType };
+async function uploadHodPhoto(file, uploadedIds) {
+  const [publicId] = await uploadRegistrationImages({ profilePhoto: [file] }, 'hod', uploadedIds, { photoOnly: true });
+  return publicId;
+}
+
+async function uploadHodSignature(file, uploadedIds) {
+  const [publicId] = await uploadRegistrationImages({ signature: [file] }, 'hod', uploadedIds, { signatureOnly: true });
+  return publicId;
+}
+
+module.exports = { RegistrationImageError, uploadRegistrationImages, uploadHodPhoto, uploadHodSignature, deleteRegistrationImages, getProfilePhotoUrl, matchesImageType };
