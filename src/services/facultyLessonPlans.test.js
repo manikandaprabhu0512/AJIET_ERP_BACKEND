@@ -38,3 +38,23 @@ test('faculty cannot load or overwrite another faculty allocation and invalid co
   await assert.rejects(service.save('EC0001', { ...criteria, entries: [{ hourNo: 1, plannedTopic: 'Topic' }], totalHours: 40 }), /lecture count/);
   assert.equal(calls.some(call => call.sql.startsWith('INSERT')), false);
 });
+
+test('existing entries_json schema loads old plans and adds supplementary storage without replacing records', async () => {
+  const calls = [];
+  const existing = { faculty_id: 'EC0001', subject_code: '25EC31', subject_name: 'Networks', semester: 3, section: 'Section B', academic_year: '2026-27', session_type: 'Theory', total_hours: 1, entries_json: '[{"hourNo":1,"plannedTopic":"Existing topic"}]', hod_status: 'Submitted' };
+  const service = createFacultyLessonPlans({ query: async (sql, args) => {
+    calls.push({ sql, args });
+    if (sql.startsWith('SELECT csa')) return [[{ id: 7, dept_code: 'EC', subject_name: 'Networks' }]];
+    if (sql.startsWith('SHOW COLUMNS')) return [[{ Field: 'entries_json' }]];
+    if (sql.startsWith('SELECT *')) return [[existing]];
+    return [[]];
+  } });
+  const plan = await service.load('EC0001', criteria);
+  assert.equal(plan.entries[0].plannedTopic, 'Existing topic');
+  assert.equal(calls.some(call => call.sql.startsWith('ALTER TABLE')), true);
+  assert.equal(calls.some(call => /DROP|DELETE|TRUNCATE/.test(call.sql)), false);
+  await service.save('EC0001', { ...criteria, entries: plan.entries, totalHours: 1 });
+  const insert = calls.find(call => call.sql.startsWith('INSERT'));
+  assert.match(insert.sql, /entries_json, supplementary_rows_json/);
+  assert.match(insert.args[10], /Existing topic/);
+});

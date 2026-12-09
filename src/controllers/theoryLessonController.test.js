@@ -9,6 +9,7 @@ function fixture(subject = { subject_name: 'Computer Networks', subject_category
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'theoryLessonController.js'), 'utf8'), {
     exports, console,
     require: name => name === '../config/db' ? { query: async (sql, params) => { queries.push(params); return [[subject].filter(Boolean)]; } }
+      : name === '../services/lessonPlanApprovalService' ? { assertEditable: async () => {} }
       : { generateTheoryPlan: async input => { generations.push(input); return { entries: [], provider: 'groq' }; } },
   });
   const res = { code: 200, set() {}, status(code) { this.code = code; return this; }, json(body) { this.body = body; return this; } };
