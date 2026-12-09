@@ -43,7 +43,7 @@ function createFirstLoginService(db, sendMail, now = Date.now) {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(user.email || '')) throw fail('No valid registered email is available. Please contact the administrator.', 400);
     const challengeToken = crypto.randomBytes(32).toString('hex');
     const otp = crypto.randomInt(0, 1000000).toString().padStart(6, '0');
-    await sendMail(user.email, otp);
+    await sendMail(user.email, otp, { username: user.username });
     await connection.query(`INSERT INTO first_login_challenges
       (username, source, session_hash, otp_hash, password_snapshot, user_json, expires_at, sent_at, attempts, window_start, sends, grant_hash, grant_expires_at, consumed)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, NULL, NULL, FALSE)

@@ -13,9 +13,10 @@ SMTP_SECURE=true
 SMTP_USER=replace-with-sender@gmail.com
 SMTP_PASS=replace-with-gmail-app-password
 SMTP_FROM=AJIET ERP <replace-with-sender@gmail.com>
+MAIL_FROM_NAME="AJIET ERP System"
 ```
 
-Replace the sender in `SMTP_USER` and `SMTP_FROM`. Enable Google 2-Step Verification and generate an App Password for `SMTP_PASS`; do not use the normal Gmail account password. Workspace administrators may restrict App Passwords. Keep `.env` out of Git and credentials out of frontend environment files.
+Replace the sender address in `SMTP_USER` and `SMTP_FROM`. `MAIL_FROM_NAME` controls the displayed sender name; it defaults to AJIET ERP System. Enable Google 2-Step Verification and generate an App Password for `SMTP_PASS`; do not use the normal Gmail account password. Workspace administrators may restrict App Passwords. Keep `.env` out of Git and credentials out of frontend environment files.
 
 Google setup: https://support.google.com/accounts/answer/185833
 
@@ -76,3 +77,5 @@ Profile setup uses a separate opaque grant, stored hashed, expiring after 30 min
 Administrators can deactivate an HOD via `hod_profiles.is_active`; there is no self-service status control. Protected routes check this flag and profile completion, including for previously issued HOD tokens.
 
 For an existing HOD database, run `node migrations/migrate_hod_signature_country.js` before restarting the backend after the country-code/signature update. This migration adds columns without resetting accounts or profiles. Signature files are stored as authenticated Cloudinary images, with only their public IDs in the database.
+
+The first-login email uses a minimal personalized layout: account username, OTP, expiry, hosted AJIET logo, college address, intended recipient and a login link derived from `CLIENT_URL`. Set `CLIENT_URL` to the public frontend origin when deploying. The supplied frontend `src/assets/ajiet-logo.svg` is the source for the Cloudinary branding asset. `MAIL_LOGO_URL` points to its small HTTPS PNG rendering for the email. The mail contains an image URL, not a MIME attachment, so it no longer attaches a logo file. Run `node scripts/configure_email_logo.js [path-to-svg]` once to upload/configure a changed source logo; the current SVG is already configured in `.env` and `.env.example`. A plain-text alternative carries the same account details and link.

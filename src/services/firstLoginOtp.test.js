@@ -33,9 +33,9 @@ async function fixture(role = 'student', source = 'users') {
       row = backup.row; Object.assign(account, backup.account); Object.assign(facultyAccount, backup.facultyAccount);
     }, release() {},
   }) };
-  const service = createFirstLoginService(db, async (email, otp) => {
+  const service = createFirstLoginService(db, async (email, otp, context) => {
     if (sendFails) throw Object.assign(new Error('SMTP failed'), { status: 503 });
-    deliveries.push({ email, otp });
+    deliveries.push({ email, otp, context });
   }, () => time);
   const user = { id: 17, username: role === 'faculty' ? 'EC0001' : '4JK25EC010', role, name: 'Test Name', email: account.email };
   return { service, account, facultyAccount, user, deliveries, row: () => row,
@@ -48,6 +48,7 @@ test('first login sends only to registered email and exposes neither OTP nor das
   f.user.email = 'untrusted@example.com';
   const response = await f.start();
   assert.equal(f.deliveries[0].email, 'registered@example.com');
+  assert.equal(f.deliveries[0].context.username, f.user.username);
   assert.match(f.deliveries[0].otp, /^\d{6}$/);
   assert.equal(response.token, undefined);
   assert.equal(response.otp, undefined);
