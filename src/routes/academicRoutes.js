@@ -90,6 +90,11 @@ router.post('/student-activities/:usn', verifyToken, requireActivityOwner, acade
 // Authenticated, one-way faculty -> allocated students messaging.
 const messageController = require('../controllers/facultyStudentMessageController');
 const { rateLimit } = require('express-rate-limit');
+const theoryGenerationLimit = rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, keyGenerator: req => `faculty:${req.user.id}`, skip: () => process.env.NODE_ENV !== 'production', skipFailedRequests: true, standardHeaders: 'draft-8', legacyHeaders: false, message: { code: 'APP_GENERATION_LIMIT', message: 'You have generated ten plans in fifteen minutes. Please wait before generating another.' } });
+const lessonPlanController = require('../controllers/facultyLessonPlanController');
+router.get('/faculty-lesson-plan', verifyToken, requireFaculty, lessonPlanController.load);
+router.post('/faculty-lesson-plan', verifyToken, requireFaculty, lessonPlanController.save);
+router.post('/faculty-lesson-plan/generate', verifyToken, requireFaculty, theoryGenerationLimit, require('../middleware/syllabusUpload'), require('../controllers/theoryLessonController').generate);
 const messageSendLimit = rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, standardHeaders: 'draft-8', legacyHeaders: false, message: { message: 'Too many message requests. Please try again later.' } });
 router.get('/messages/classes', verifyToken, messageController.classes);
 router.get('/messages/classes/:allocation_id/students', verifyToken, messageController.roster);
