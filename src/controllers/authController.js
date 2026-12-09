@@ -404,9 +404,75 @@ exports.getProfile = async (req, res) => {
   }
 };
 
+// 4. Authenticated password change (from Profile Settings)
+exports.changePassword = async (req, res) => {
+  let connection;
+  try {
+    const userId = req.user?.id;
+    const username = String(req.user?.username || '').trim().toUpperCase();
+    const { currentPassword, newPassword, confirmPassword } = req.body || {};
+
+    if (!userId || !username) {
+      return res.status(401).json({ message: 'Authentication is required.' });
+    }
+    if (!currentPassword || !newPassword) {
+      return res.status(400).json({ message: 'Current password and new password are required.' });
+    }
+    if (typeof newPassword !== 'string' || newPassword.length < 8) {
+      return res.status(400).json({ message: 'New password must be at least 8 characters long.' });
+    }
+    if (confirmPassword !== undefined && newPassword !== confirmPassword) {
+      return res.status(400).json({ message: 'New password and confirm password do not match.' });
+    }
+    if (currentPassword === newPassword) {
+      return res.status(400).json({ message: 'New password must differ from your current password.' });
+    }
+
+    const [userRows] = await db.query(
+      'SELECT id, password_hash, role FROM users WHERE id = ? LIMIT 1',
+      [userId],
+    );
+    if (userRows.length === 0) {
+      return res.status(404).json({ message: 'User account not found.' });
+    }
+
+    const isMatch = await bcrypt.compare(currentPassword, userRows[0].password_hash || '');
+    if (!isMatch) {
+      return res.status(400).json({ message: 'Current password is incorrect.' });
+    }
+
+    const salt = await bcrypt.genSalt(10);
+    const nextHash = await bcrypt.hash(newPassword, salt);
+
+    connection = await db.getConnection();
+    await connection.beginTransaction();
+    await connection.query(
+      'UPDATE users SET password_hash = ?, is_first_login = FALSE WHERE id = ?',
+      [nextHash, userId],
+    );
+    if (userRows[0].role === 'faculty' || userRows[0].role === 'hod') {
+      await connection.query(
+        'UPDATE faculty SET password_hash = ?, is_first_login = FALSE WHERE UPPER(faculty_id) = ?',
+        [nextHash, username],
+      );
+    }
+    await connection.commit();
+
+    res.set('Cache-Control', 'no-store');
+    return res.json({ message: 'Password updated successfully.' });
+  } catch (error) {
+    if (connection) await connection.rollback().catch(() => {});
+    console.error('Change password error:', error);
+    return res.status(500).json({ message: 'Failed to change password.' });
+  } finally {
+    if (connection) connection.release();
+  }
+};
+
 // These tokens are opaque, purpose-limited challenges, never dashboard JWTs.
 for (const [name, operation] of Object.entries({
   resendFirstLoginOtp: req => firstLogin.resend(req.body.challengeToken),
+  updateFirstLoginEmail: req => firstLogin.updateEmail(req.body.challengeToken, req.body.email),
   verifyFirstLoginOtp: req => firstLogin.verify(req.body.challengeToken, req.body.otp),
   completeFirstLogin: async req => {
     const user = await firstLogin.complete(req.body.challengeToken, req.body.passwordToken, req.body.newPassword);

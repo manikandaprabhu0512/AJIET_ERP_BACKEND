@@ -65,6 +65,36 @@ const ensureFacultyAssessmentTables = async () => {
           INDEX idx_faculty_ia_student (usn, semester, academic_year)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
       `);
+      await db.query(`
+        CREATE TABLE IF NOT EXISTS faculty_lesson_plans (
+          id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+          faculty_id VARCHAR(50) NOT NULL,
+          dept_code VARCHAR(30) NOT NULL DEFAULT '',
+          academic_year VARCHAR(20) NOT NULL,
+          semester TINYINT UNSIGNED NOT NULL,
+          section VARCHAR(30) NOT NULL,
+          subject_code VARCHAR(30) NOT NULL,
+          subject_name VARCHAR(200) NOT NULL DEFAULT '',
+          session_type VARCHAR(20) NOT NULL DEFAULT 'Theory',
+          total_hours SMALLINT UNSIGNED NOT NULL,
+          syllabus_file_name VARCHAR(255) NOT NULL DEFAULT '',
+          entries_json LONGTEXT NOT NULL,
+          hod_status VARCHAR(30) NOT NULL DEFAULT 'Submitted',
+          submitted_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          UNIQUE KEY uq_faculty_lesson_plan
+            (faculty_id, academic_year, semester, section, subject_code, session_type),
+          INDEX idx_faculty_lesson_plan_dept (dept_code, academic_year, semester)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+      `);
+      const [sessionTypeCols] = await db.query(
+        "SHOW COLUMNS FROM faculty_attendance_records LIKE 'session_type'",
+      );
+      if (sessionTypeCols.length === 0) {
+        await db.query(
+          "ALTER TABLE faculty_attendance_records ADD COLUMN session_type VARCHAR(20) NOT NULL DEFAULT '' AFTER period",
+        );
+      }
       await ensureFacultyIaExternalColumn(db);
       for (const [column, definition] of [
         ["attendance_i", "DECIMAL(5,2) DEFAULT NULL"],
@@ -658,6 +688,49 @@ exports.getCurriculumSchemes = async (req, res) => {
   }
 };
 
+const normalizeLtpsTeachingHours = (rawValue) => {
+  const cleaned = String(rawValue ?? "")
+    .trim()
+    .replace(/\s*:\s*/g, ":");
+  const match = cleaned.match(/^(\d+):(\d+):(\d+):(\d+)$/);
+  if (!match) return null;
+  const parts = match.slice(1).map((part) => Number(part));
+  if (
+    parts.some((num) => !Number.isInteger(num) || num < 0 || num > 99) ||
+    parts.reduce((sum, num) => sum + num, 0) < 1
+  ) {
+    return null;
+  }
+  return parts.join(":");
+};
+
+let curriculumTeachingHoursPromise;
+const ensureCurriculumTeachingHoursColumn = async (runner = db) => {
+  if (typeof runner?.query !== "function") return;
+  if (!curriculumTeachingHoursPromise) {
+    curriculumTeachingHoursPromise = (async () => {
+      const [cols] = await runner.query(
+        "SHOW COLUMNS FROM curriculum_subjects LIKE 'teaching_hours'",
+      );
+      const colType = String(cols?.[0]?.Type || "").toLowerCase();
+      if (
+        colType &&
+        !colType.startsWith("varchar") &&
+        !colType.startsWith("char") &&
+        !colType.startsWith("text")
+      ) {
+        await runner.query(
+          "ALTER TABLE curriculum_subjects MODIFY COLUMN teaching_hours VARCHAR(30) NOT NULL DEFAULT '0:0:0:0'",
+        );
+      }
+    })().catch((error) => {
+      curriculumTeachingHoursPromise = null;
+      throw error;
+    });
+  }
+  await curriculumTeachingHoursPromise;
+};
+
 exports.getCurriculumSubjects = async (req, res) => {
   try {
     const deptCode = String(req.query.dept || "")
@@ -679,6 +752,7 @@ exports.getCurriculumSubjects = async (req, res) => {
       });
     }
 
+    await ensureCurriculumTeachingHoursColumn();
     const [rows] = await db.query(
       `SELECT id, dept_code, scheme_year, semester, subject_number, subject_code,
               subject_name, subject_category, teaching_hours, credits
@@ -708,7 +782,7 @@ exports.createCurriculumSubject = async (req, res) => {
     const subjectCode = String(req.body.subjectCode || "").trim().toUpperCase();
     const subjectName = String(req.body.subjectName || "").trim();
     const subjectCategory = String(req.body.subjectCategory || "").trim();
-    const teachingHours = Number(req.body.teachingHours);
+    const teachingHours = normalizeLtpsTeachingHours(req.body.teachingHours);
     const credits = Number(req.body.credits);
 
     if (
@@ -734,10 +808,11 @@ exports.createCurriculumSubject = async (req, res) => {
         .status(400)
         .json({ message: "Select a valid subject category." });
     }
-    if (!Number.isInteger(teachingHours) || teachingHours < 1) {
-      return res
-        .status(400)
-        .json({ message: "Teaching hours must be a positive whole number." });
+    if (!teachingHours) {
+      return res.status(400).json({
+        message:
+          "Teaching hours must be in L:T:P:S ratio format (for example 3:0:2:0).",
+      });
     }
     if (!Number.isInteger(credits) || credits < 0) {
       return res
@@ -752,6 +827,7 @@ exports.createCurriculumSubject = async (req, res) => {
     }
 
     connection = await db.getConnection();
+    await ensureCurriculumTeachingHoursColumn(connection);
     await connection.beginTransaction();
     await connection.query(
       `INSERT INTO curriculum_schemes (dept_code, scheme_year)
@@ -811,6 +887,156 @@ exports.createCurriculumSubject = async (req, res) => {
     console.error("Error creating curriculum subject:", err);
     res.status(500).json({
       message: "Failed to add curriculum subject",
+      error: err.message,
+    });
+  } finally {
+    if (connection) connection.release();
+  }
+};
+
+exports.updateCurriculumSubject = async (req, res) => {
+  let connection;
+  try {
+    const id = Number(req.params.id);
+    const deptCode = String(req.body.deptCode || "")
+      .trim()
+      .toUpperCase();
+    const schemeYear = String(req.body.schemeYear || "").trim();
+    const semester = Number(req.body.semester);
+    const subjectCode = String(req.body.subjectCode || "")
+      .trim()
+      .toUpperCase();
+    const subjectName = String(req.body.subjectName || "").trim();
+    const subjectCategory = String(req.body.subjectCategory || "").trim();
+    const teachingHours = normalizeLtpsTeachingHours(req.body.teachingHours);
+    const credits = Number(req.body.credits);
+
+    if (!Number.isInteger(id) || id < 1) {
+      return res.status(400).json({ message: "Valid subject ID is required." });
+    }
+    if (
+      !deptCode ||
+      !/^\d{2}$/.test(schemeYear) ||
+      !Number.isInteger(semester) ||
+      semester < 1 ||
+      semester > 8
+    ) {
+      return res.status(400).json({
+        message:
+          "Department, a two-digit scheme year, and semester 1-8 are required.",
+      });
+    }
+    if (!subjectName || subjectName.length > 200) {
+      return res.status(400).json({
+        message:
+          "Subject name is required and must be 200 characters or fewer.",
+      });
+    }
+    if (!subjectCategories.includes(subjectCategory)) {
+      return res
+        .status(400)
+        .json({ message: "Select a valid subject category." });
+    }
+    if (!teachingHours) {
+      return res.status(400).json({
+        message:
+          "Teaching hours must be in L:T:P:S ratio format (for example 3:0:2:0).",
+      });
+    }
+    if (!Number.isInteger(credits) || credits < 0) {
+      return res
+        .status(400)
+        .json({ message: "Credits must be a non-negative whole number." });
+    }
+    if (!/^[A-Z0-9][A-Z0-9._/-]{0,19}$/.test(subjectCode)) {
+      return res.status(400).json({
+        message:
+          "Enter a subject code up to 20 characters using letters, numbers, dots, hyphens, underscores, or slashes.",
+      });
+    }
+
+    connection = await db.getConnection();
+    await ensureCurriculumTeachingHoursColumn(connection);
+    await connection.beginTransaction();
+
+    const [[existing]] = await connection.query(
+      `SELECT id, subject_number, scheme_year, semester
+       FROM curriculum_subjects
+       WHERE id = ? AND dept_code = ?`,
+      [id, deptCode],
+    );
+    if (!existing) {
+      await connection.rollback();
+      return res.status(404).json({ message: "Curriculum subject not found." });
+    }
+
+    await connection.query(
+      `INSERT INTO curriculum_schemes (dept_code, scheme_year)
+       VALUES (?, ?)
+       ON DUPLICATE KEY UPDATE scheme_year = VALUES(scheme_year)`,
+      [deptCode, schemeYear],
+    );
+
+    let subjectNumber = existing.subject_number;
+    if (
+      String(existing.scheme_year) !== schemeYear ||
+      Number(existing.semester) !== semester
+    ) {
+      const [[sequence]] = await connection.query(
+        `SELECT COALESCE(MAX(subject_number), 0) + 1 AS nextNumber
+         FROM curriculum_subjects
+         WHERE dept_code = ? AND scheme_year = ? AND semester = ?`,
+        [deptCode, schemeYear, semester],
+      );
+      subjectNumber = Number(sequence.nextNumber);
+    }
+
+    await connection.query(
+      `UPDATE curriculum_subjects
+       SET scheme_year = ?, semester = ?, subject_number = ?, subject_code = ?,
+           subject_name = ?, subject_category = ?, teaching_hours = ?, credits = ?
+       WHERE id = ? AND dept_code = ?`,
+      [
+        schemeYear,
+        semester,
+        subjectNumber,
+        subjectCode,
+        subjectName,
+        subjectCategory,
+        teachingHours,
+        credits,
+        id,
+        deptCode,
+      ],
+    );
+    await connection.commit();
+
+    return res.json({
+      message: "Curriculum subject updated successfully.",
+      subject: {
+        id,
+        dept_code: deptCode,
+        scheme_year: schemeYear,
+        semester,
+        subject_number: subjectNumber,
+        subject_code: subjectCode,
+        subject_name: subjectName,
+        subject_category: subjectCategory,
+        teaching_hours: teachingHours,
+        credits,
+      },
+    });
+  } catch (err) {
+    if (connection) await connection.rollback();
+    if (err.code === "ER_DUP_ENTRY") {
+      return res.status(409).json({
+        message:
+          "That subject code already exists. Enter a unique subject code.",
+      });
+    }
+    console.error("Error updating curriculum subject:", err);
+    return res.status(500).json({
+      message: "Failed to update curriculum subject",
       error: err.message,
     });
   } finally {
@@ -1472,6 +1698,13 @@ exports.submitFacultyAttendance = async (req, res) => {
     const section = String(req.body.section || "").trim();
     const attendanceDate = String(req.body.attendanceDate || "").trim();
     const period = Number(req.body.period);
+    const sessionType = ["Theory", "Lab"].includes(req.body.sessionType)
+      ? req.body.sessionType
+      : "";
+    const requestedHours =
+      sessionType === "Lab" && req.body.hours !== undefined
+        ? Number(req.body.hours)
+        : 1;
     const submittedStudents = Array.isArray(req.body.students)
       ? req.body.students
       : [];
@@ -1488,6 +1721,9 @@ exports.submitFacultyAttendance = async (req, res) => {
       !Number.isInteger(period) ||
       period < 1 ||
       period > 7 ||
+      !Number.isInteger(requestedHours) ||
+      requestedHours < 1 ||
+      requestedHours > 3 ||
       submittedStudents.length === 0
     ) {
       return res.status(400).json({
@@ -1495,6 +1731,11 @@ exports.submitFacultyAttendance = async (req, res) => {
           "Subject, academic year, semester, section, date, period, and attendance records are required.",
       });
     }
+
+    const targetPeriods = Array.from(
+      { length: Math.min(requestedHours, 7 - period + 1) },
+      (_, index) => period + index,
+    );
 
     const windowError = attendanceWindowError(attendanceDate, period);
     if (windowError) return res.status(400).json({ message: windowError });
@@ -1546,29 +1787,34 @@ exports.submitFacultyAttendance = async (req, res) => {
     connection = await db.getConnection();
     await connection.beginTransaction();
     transactionStarted = true;
-    const placeholders = attendance
-      .map(() => "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+    const rowsToInsert = targetPeriods.flatMap((targetPeriod) =>
+      attendance.map((student) => [
+        facultyId,
+        student.usn,
+        academicYear,
+        semester,
+        section,
+        subjectCode,
+        String(req.body.subjectName || "").trim(),
+        attendanceDate,
+        targetPeriod,
+        sessionType,
+        student.status,
+      ]),
+    );
+    const placeholders = rowsToInsert
+      .map(() => "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
       .join(", ");
-    const values = attendance.flatMap((student) => [
-      facultyId,
-      student.usn,
-      academicYear,
-      semester,
-      section,
-      subjectCode,
-      String(req.body.subjectName || "").trim(),
-      attendanceDate,
-      period,
-      student.status,
-    ]);
+    const values = rowsToInsert.flat();
     await connection.query(
       `INSERT INTO faculty_attendance_records
          (faculty_id, usn, academic_year, semester, section, subject_code,
-          subject_name, attendance_date, period, status)
+          subject_name, attendance_date, period, session_type, status)
        VALUES ${placeholders}
        ON DUPLICATE KEY UPDATE
          faculty_id = VALUES(faculty_id),
          subject_name = VALUES(subject_name),
+         session_type = VALUES(session_type),
          status = VALUES(status),
          updated_at = CURRENT_TIMESTAMP`,
       values,
@@ -2083,6 +2329,993 @@ exports.addStudentActivity = async (req, res) => {
     }
     res.status(500).json({
       message: "Failed to record extracurricular activity",
+      error: err.message,
+    });
+  }
+};
+
+exports.getFacultyLessonPlan = async (req, res) => {
+  try {
+    if (req.user?.role !== "faculty") {
+      return res.status(403).json({ message: "Faculty access is required." });
+    }
+
+    await ensureFacultyAssessmentTables();
+    const facultyId = String(req.user.username || "").trim().toUpperCase();
+    const subjectCode = String(req.query.subject_code || "")
+      .trim()
+      .toUpperCase();
+    const semester = Number.parseInt(req.query.semester, 10);
+    const section = String(req.query.section || "").trim();
+    const academicYear = String(req.query.academic_year || "").trim();
+    const sessionType =
+      String(req.query.session_type || "Theory").trim().toUpperCase() === "LAB"
+        ? "Lab"
+        : "Theory";
+
+    if (
+      !facultyId ||
+      !subjectCode ||
+      !Number.isInteger(semester) ||
+      semester < 1 ||
+      semester > 8 ||
+      !section ||
+      !isValidAcademicYear(academicYear)
+    ) {
+      return res.status(400).json({
+        message: "Subject, semester, section, and academic year are required.",
+      });
+    }
+
+    const [rows] = await db.query(
+      `SELECT id, faculty_id, dept_code, academic_year, semester, section,
+              subject_code, subject_name, session_type, total_hours,
+              syllabus_file_name, entries_json, hod_status, submitted_at, updated_at
+       FROM faculty_lesson_plans
+       WHERE faculty_id = ? AND academic_year = ? AND semester = ?
+         AND section = ? AND subject_code = ? AND session_type = ?
+       LIMIT 1`,
+      [facultyId, academicYear, semester, section, subjectCode, sessionType],
+    );
+
+    if (rows.length === 0) {
+      return res.json({ lessonPlan: null });
+    }
+
+    const row = rows[0];
+    let entries = [];
+    try {
+      entries = JSON.parse(row.entries_json || "[]");
+    } catch {
+      entries = [];
+    }
+
+    return res.json({
+      lessonPlan: {
+        id: row.id,
+        sessionType: row.session_type,
+        totalHours: row.total_hours,
+        fileName: row.syllabus_file_name,
+        hodStatus: row.hod_status,
+        submittedAt: row.submitted_at,
+        updatedAt: row.updated_at,
+        entries,
+      },
+    });
+  } catch (err) {
+    console.error("Error fetching faculty lesson plan:", err);
+    return res.status(500).json({
+      message: "Failed to fetch lesson plan.",
+      error: err.message,
+    });
+  }
+};
+
+exports.submitFacultyLessonPlan = async (req, res) => {
+  try {
+    if (req.user?.role !== "faculty") {
+      return res.status(403).json({ message: "Faculty access is required." });
+    }
+
+    await ensureFacultyAssessmentTables();
+    const facultyId = String(req.user.username || "").trim().toUpperCase();
+    const subjectCode = String(req.body.subjectCode || "")
+      .trim()
+      .toUpperCase();
+    const academicYear = String(req.body.academicYear || "").trim();
+    const semester = Number(req.body.semester);
+    const section = String(req.body.section || "").trim();
+    const sessionType =
+      String(req.body.sessionType || "Theory").trim().toUpperCase() === "LAB"
+        ? "Lab"
+        : "Theory";
+    const fileName = String(req.body.fileName || "").trim().slice(0, 255);
+    const rawEntries = Array.isArray(req.body.entries) ? req.body.entries : [];
+
+    if (
+      !facultyId ||
+      !subjectCode ||
+      !isValidAcademicYear(academicYear) ||
+      !Number.isInteger(semester) ||
+      semester < 1 ||
+      semester > 8 ||
+      !section ||
+      rawEntries.length === 0
+    ) {
+      return res.status(400).json({
+        message:
+          "Subject, academic year, semester, section, and lesson plan entries are required.",
+      });
+    }
+
+    const allocation = await getFacultySubjectAllocation(
+      db,
+      facultyId,
+      subjectCode,
+      semester,
+      section,
+      academicYear,
+    );
+    if (!allocation) {
+      return res
+        .status(403)
+        .json({ message: "This subject is not assigned to the faculty." });
+    }
+
+    const sanitizedEntries = rawEntries
+      .map((entry, idx) => ({
+        hourNo: Number(entry.hourNo) || idx + 1,
+        sessionType,
+        moduleLabel: String(entry.moduleLabel || `Lecture ${idx + 1}`).trim(),
+        plannedTopic: String(entry.plannedTopic || "").trim(),
+        actualTopic: String(entry.actualTopic || "").trim(),
+        status: String(entry.status || "").trim(),
+        remarks: String(entry.remarks || "").trim(),
+      }))
+      .filter((entry) => entry.plannedTopic.length > 0);
+
+    if (sanitizedEntries.length === 0) {
+      return res.status(400).json({
+        message: "At least one lecture with a topic is required.",
+      });
+    }
+
+    const subjectName = String(
+      req.body.subjectName || allocation.subject_name || "",
+    ).trim();
+    const totalHours = sanitizedEntries.length;
+
+    await db.query(
+      `INSERT INTO faculty_lesson_plans
+         (faculty_id, dept_code, academic_year, semester, section, subject_code,
+          subject_name, session_type, total_hours, syllabus_file_name, entries_json,
+          hod_status, submitted_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Submitted', CURRENT_TIMESTAMP)
+       ON DUPLICATE KEY UPDATE
+         dept_code = VALUES(dept_code),
+         subject_name = VALUES(subject_name),
+         total_hours = VALUES(total_hours),
+         syllabus_file_name = VALUES(syllabus_file_name),
+         entries_json = VALUES(entries_json),
+         hod_status = 'Submitted',
+         submitted_at = CURRENT_TIMESTAMP,
+         updated_at = CURRENT_TIMESTAMP`,
+      [
+        facultyId,
+        allocation.dept_code || "",
+        academicYear,
+        semester,
+        section,
+        subjectCode,
+        subjectName,
+        sessionType,
+        totalHours,
+        fileName,
+        JSON.stringify(sanitizedEntries),
+      ],
+    );
+
+    const submittedAt = new Date().toISOString();
+    return res.status(201).json({
+      message: "Lesson plan submitted to HOD successfully.",
+      lessonPlan: {
+        sessionType,
+        totalHours,
+        fileName,
+        hodStatus: "Submitted",
+        submittedAt,
+        entries: sanitizedEntries,
+      },
+    });
+  } catch (err) {
+    console.error("Error submitting faculty lesson plan:", err);
+    return res.status(500).json({
+      message: "Failed to submit lesson plan to HOD.",
+      error: err.message,
+    });
+  }
+};
+
+let practicalBatchTablesPromise;
+const ensurePracticalBatchTables = async (runner = db) => {
+  if (typeof runner?.query !== "function") return;
+  if (!practicalBatchTablesPromise) {
+    practicalBatchTablesPromise = (async () => {
+      await runner.query(`
+        CREATE TABLE IF NOT EXISTS practical_batches (
+          id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+          dept_code VARCHAR(10) NOT NULL,
+          enrolled_year VARCHAR(10) NOT NULL,
+          semester VARCHAR(30) NOT NULL DEFAULT '',
+          section VARCHAR(30) NOT NULL DEFAULT '',
+          batch_number INT UNSIGNED NOT NULL,
+          batch_name VARCHAR(40) NOT NULL,
+          created_by VARCHAR(30) NOT NULL DEFAULT '',
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          UNIQUE KEY uq_practical_batch
+            (dept_code, enrolled_year, semester, section, batch_number),
+          INDEX idx_practical_batch_scope (dept_code, enrolled_year, semester, section)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+      `);
+      await runner.query(`
+        CREATE TABLE IF NOT EXISTS practical_batch_students (
+          id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+          batch_id BIGINT UNSIGNED NOT NULL,
+          dept_code VARCHAR(10) NOT NULL,
+          enrolled_year VARCHAR(10) NOT NULL,
+          semester VARCHAR(30) NOT NULL DEFAULT '',
+          section VARCHAR(30) NOT NULL DEFAULT '',
+          usn VARCHAR(20) NOT NULL,
+          assigned_by VARCHAR(30) NOT NULL DEFAULT '',
+          assigned_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          UNIQUE KEY uq_practical_student_scope
+            (dept_code, enrolled_year, semester, section, usn),
+          INDEX idx_practical_student_batch (batch_id),
+          FOREIGN KEY (batch_id) REFERENCES practical_batches(id) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+      `);
+    })().catch((error) => {
+      practicalBatchTablesPromise = null;
+      throw error;
+    });
+  }
+  await practicalBatchTablesPromise;
+};
+
+const verifyHodAccount = async (req, res) => {
+  if (req.user?.role !== "hod") {
+    res.status(403).json({ message: "HOD access is required." });
+    return null;
+  }
+
+  const hodId = String(req.user.id || req.user.username || "")
+    .trim()
+    .toUpperCase();
+  const [[hod]] = await db.query(
+    `SELECT f.dept_code, d.dept_name
+     FROM faculty f
+     JOIN departments d ON d.dept_code = f.dept_code
+     WHERE UPPER(f.faculty_id) = ? AND f.is_hod = TRUE
+     LIMIT 1`,
+    [hodId],
+  );
+  if (!hod) {
+    res
+      .status(403)
+      .json({ message: "The signed-in HOD department could not be verified." });
+    return null;
+  }
+  return { ...hod, hodId };
+};
+
+const buildPracticalBatchPayload = async ({
+  hod,
+  enrolledYear,
+  semester,
+  section,
+  usnSearch = "",
+}) => {
+  await ensurePracticalBatchTables();
+
+  const [batchRows] = await db.query(
+    `SELECT id, dept_code, enrolled_year, semester, section, batch_number, batch_name, created_at
+     FROM practical_batches
+     WHERE dept_code = ? AND enrolled_year = ? AND semester = ? AND section = ?
+     ORDER BY batch_number ASC`,
+    [hod.dept_code, enrolledYear, semester, section],
+  );
+
+  const [assignedRows] = await db.query(
+    `SELECT pbs.batch_id, pbs.usn, pbs.assigned_at,
+            sp.full_name, sp.branch, sp.current_semester, sp.section
+     FROM practical_batch_students pbs
+     JOIN student_profiles sp
+       ON CONVERT(UPPER(sp.usn) USING utf8mb4) COLLATE utf8mb4_unicode_ci =
+          CONVERT(UPPER(pbs.usn) USING utf8mb4) COLLATE utf8mb4_unicode_ci
+     WHERE pbs.dept_code = ? AND pbs.enrolled_year = ? AND pbs.semester = ? AND pbs.section = ?
+     ORDER BY pbs.usn ASC`,
+    [hod.dept_code, enrolledYear, semester, section],
+  );
+
+  const assignedByBatch = new Map();
+  const assignedUsnSet = new Set();
+  assignedRows.forEach((row) => {
+    const key = Number(row.batch_id);
+    if (!assignedByBatch.has(key)) assignedByBatch.set(key, []);
+    assignedByBatch.get(key).push({
+      usn: row.usn,
+      full_name: row.full_name,
+      branch: row.branch,
+      current_semester: row.current_semester,
+      section: row.section,
+      assigned_at: row.assigned_at,
+    });
+    assignedUsnSet.add(String(row.usn).trim().toUpperCase());
+  });
+
+  const batches = batchRows.map((batch) => {
+    const students = assignedByBatch.get(Number(batch.id)) || [];
+    return {
+      id: Number(batch.id),
+      batchNumber: Number(batch.batch_number),
+      batchName: batch.batch_name,
+      studentCount: students.length,
+      assignedStudents: students,
+    };
+  });
+
+  const branchValues = getStudentBranchValues(hod.dept_code, hod.dept_name);
+  const branchFilter = `UPPER(TRIM(sp.branch)) IN (${branchValues.map(() => "?").join(", ")})`;
+  const conditions = [`${branchFilter}`, "sp.enrolled_year = ?"];
+  const params = [...branchValues, enrolledYear];
+  if (semester) {
+    conditions.push("sp.current_semester = ?");
+    params.push(semester);
+  }
+  if (section) {
+    conditions.push("sp.section = ?");
+    params.push(section);
+  }
+  if (usnSearch) {
+    conditions.push("UPPER(sp.usn) LIKE ?");
+    params.push(`%${usnSearch}%`);
+  }
+
+  const [eligibleRows] = await db.query(
+    `SELECT sp.usn, sp.full_name, sp.branch, sp.current_semester, sp.section
+     FROM student_profiles sp
+     WHERE ${conditions.join(" AND ")}
+     ORDER BY sp.usn ASC`,
+    params,
+  );
+
+  const unassignedStudents = eligibleRows.filter(
+    (student) => !assignedUsnSet.has(String(student.usn).trim().toUpperCase()),
+  );
+
+  return {
+    scope: { enrolledYear, semester, section },
+    batches,
+    totalUnassigned: unassignedStudents.length,
+    unassignedStudents,
+  };
+};
+
+exports.getHodPracticalBatches = async (req, res) => {
+  try {
+    const hod = await verifyHodAccount(req, res);
+    if (!hod) return;
+
+    const enrolledYear = String(req.query.enrolledYear || "").trim();
+    const semester = String(req.query.semester || "").trim();
+    const section = String(req.query.section || "").trim();
+    const usnSearch = String(req.query.usn || "")
+      .trim()
+      .toUpperCase();
+
+    if (!/^\d{4}$/.test(enrolledYear)) {
+      return res
+        .status(400)
+        .json({ message: "Enrolled year must be a four-digit year." });
+    }
+    if (semester.length > 30 || section.length > 30 || usnSearch.length > 20) {
+      return res
+        .status(400)
+        .json({ message: "A student list filter exceeds its allowed length." });
+    }
+
+    const payload = await buildPracticalBatchPayload({
+      hod,
+      enrolledYear,
+      semester,
+      section,
+      usnSearch,
+    });
+    return res.json(payload);
+  } catch (err) {
+    console.error("Error fetching practical batches:", err);
+    return res.status(500).json({
+      message: "Failed to fetch practical batches.",
+      error: err.message,
+    });
+  }
+};
+
+exports.createHodPracticalBatch = async (req, res) => {
+  let connection;
+  try {
+    const hod = await verifyHodAccount(req, res);
+    if (!hod) return;
+
+    const enrolledYear = String(req.body.enrolledYear || "").trim();
+    const semester = String(req.body.semester || "").trim();
+    const section = String(req.body.section || "").trim();
+
+    if (!/^\d{4}$/.test(enrolledYear)) {
+      return res
+        .status(400)
+        .json({ message: "Enrolled year must be a four-digit year." });
+    }
+    if (semester.length > 30 || section.length > 30) {
+      return res
+        .status(400)
+        .json({ message: "Semester or section exceeds its allowed length." });
+    }
+
+    connection = await db.getConnection();
+    await ensurePracticalBatchTables(connection);
+    await connection.beginTransaction();
+
+    const [[maxRow]] = await connection.query(
+      `SELECT COALESCE(MAX(batch_number), 0) AS maxNumber
+       FROM practical_batches
+       WHERE dept_code = ? AND enrolled_year = ? AND semester = ? AND section = ?
+       FOR UPDATE`,
+      [hod.dept_code, enrolledYear, semester, section],
+    );
+
+    const requestedNumber = Number(req.body.batchNumber);
+    const nextNumber =
+      Number.isInteger(requestedNumber) && requestedNumber >= 1
+        ? requestedNumber
+        : Math.max(Number(maxRow?.maxNumber || 0), 2) + 1;
+    const batchName = `Batch ${nextNumber}`;
+
+    const [insertResult] = await connection.query(
+      `INSERT INTO practical_batches
+         (dept_code, enrolled_year, semester, section, batch_number, batch_name, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [
+        hod.dept_code,
+        enrolledYear,
+        semester,
+        section,
+        nextNumber,
+        batchName,
+        hod.hodId,
+      ],
+    );
+    await connection.commit();
+    connection.release();
+    connection = null;
+
+    const payload = await buildPracticalBatchPayload({
+      hod,
+      enrolledYear,
+      semester,
+      section,
+    });
+
+    return res.status(201).json({
+      message: `${batchName} created successfully.`,
+      createdBatchId: Number(insertResult.insertId),
+      ...payload,
+    });
+  } catch (err) {
+    if (connection) await connection.rollback();
+    console.error("Error creating practical batch:", err);
+    return res.status(500).json({
+      message: "Failed to create practical batch.",
+      error: err.message,
+    });
+  } finally {
+    if (connection) connection.release();
+  }
+};
+
+exports.assignStudentsToPracticalBatch = async (req, res) => {
+  let connection;
+  try {
+    const hod = await verifyHodAccount(req, res);
+    if (!hod) return;
+
+    const batchIdParam = req.params.batchId;
+    const batchId = Number(batchIdParam);
+    const requestedBatchNumber = Number(req.body.batchNumber);
+    const reqEnrolledYear = String(req.body.enrolledYear || "").trim();
+    const reqSemester = String(req.body.semester || "").trim();
+    const reqSection = String(req.body.section || "").trim();
+    const rawUsns = Array.isArray(req.body.usns) ? req.body.usns : [];
+    const usns = [
+      ...new Set(
+        rawUsns
+          .map((value) => String(value || "").trim().toUpperCase())
+          .filter(Boolean),
+      ),
+    ];
+
+    const isSlotAssignment =
+      batchIdParam === "slot" &&
+      Number.isInteger(requestedBatchNumber) &&
+      requestedBatchNumber >= 1 &&
+      /^\d{4}$/.test(reqEnrolledYear);
+
+    if (
+      (!isSlotAssignment && (!Number.isInteger(batchId) || batchId < 1)) ||
+      usns.length === 0
+    ) {
+      return res.status(400).json({
+        message: "Select a valid practical batch and at least one student.",
+      });
+    }
+
+    await ensurePracticalBatchTables();
+    let batch = null;
+    if (isSlotAssignment) {
+      const slotName = `Batch ${requestedBatchNumber}`;
+      await db.query(
+        `INSERT IGNORE INTO practical_batches
+           (dept_code, enrolled_year, semester, section, batch_number, batch_name, created_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [
+          hod.dept_code,
+          reqEnrolledYear,
+          reqSemester,
+          reqSection,
+          requestedBatchNumber,
+          slotName,
+          hod.hodId,
+        ],
+      );
+      const [[foundSlot]] = await db.query(
+        `SELECT id, dept_code, enrolled_year, semester, section, batch_number, batch_name
+         FROM practical_batches
+         WHERE dept_code = ? AND enrolled_year = ? AND semester = ? AND section = ? AND batch_number = ?
+         LIMIT 1`,
+        [
+          hod.dept_code,
+          reqEnrolledYear,
+          reqSemester,
+          reqSection,
+          requestedBatchNumber,
+        ],
+      );
+      batch = foundSlot || null;
+    } else {
+      const [[foundBatch]] = await db.query(
+        `SELECT id, dept_code, enrolled_year, semester, section, batch_number, batch_name
+         FROM practical_batches
+         WHERE id = ? AND dept_code = ?`,
+        [batchId, hod.dept_code],
+      );
+      batch = foundBatch || null;
+    }
+
+    if (!batch) {
+      return res
+        .status(404)
+        .json({ message: "Practical batch not found for your department." });
+    }
+
+    const branchValues = getStudentBranchValues(hod.dept_code, hod.dept_name);
+    const branchFilter = `UPPER(TRIM(sp.branch)) IN (${branchValues.map(() => "?").join(", ")})`;
+    const studentConditions = [
+      `${branchFilter}`,
+      "sp.enrolled_year = ?",
+      `UPPER(sp.usn) IN (${usns.map(() => "?").join(", ")})`,
+    ];
+    const studentParams = [...branchValues, batch.enrolled_year, ...usns];
+    if (batch.semester) {
+      studentConditions.push("sp.current_semester = ?");
+      studentParams.push(batch.semester);
+    }
+    if (batch.section) {
+      studentConditions.push("sp.section = ?");
+      studentParams.push(batch.section);
+    }
+
+    const [eligibleRows] = await db.query(
+      `SELECT UPPER(sp.usn) AS usn
+       FROM student_profiles sp
+       WHERE ${studentConditions.join(" AND ")}`,
+      studentParams,
+    );
+    const eligibleSet = new Set(eligibleRows.map((row) => row.usn));
+    if (eligibleSet.size !== usns.length) {
+      return res.status(400).json({
+        message:
+          "One or more selected students do not belong to the active year, semester, and section.",
+      });
+    }
+
+    connection = await db.getConnection();
+    await connection.beginTransaction();
+
+    const [existingAssignments] = await connection.query(
+      `SELECT pbs.usn, pb.batch_name
+       FROM practical_batch_students pbs
+       JOIN practical_batches pb ON pb.id = pbs.batch_id
+       WHERE pbs.dept_code = ? AND pbs.enrolled_year = ? AND pbs.semester = ? AND pbs.section = ?
+         AND UPPER(pbs.usn) IN (${usns.map(() => "?").join(", ")})`,
+      [
+        hod.dept_code,
+        batch.enrolled_year,
+        batch.semester,
+        batch.section,
+        ...usns,
+      ],
+    );
+
+    if (existingAssignments.length > 0) {
+      await connection.rollback();
+      const first = existingAssignments[0];
+      return res.status(409).json({
+        message: `${first.usn} is already assigned to ${first.batch_name}.`,
+      });
+    }
+
+    const placeholders = usns.map(() => "(?, ?, ?, ?, ?, ?, ?)").join(", ");
+    const values = usns.flatMap((usn) => [
+      batch.id,
+      hod.dept_code,
+      batch.enrolled_year,
+      batch.semester,
+      batch.section,
+      usn,
+      hod.hodId,
+    ]);
+
+    await connection.query(
+      `INSERT INTO practical_batch_students
+         (batch_id, dept_code, enrolled_year, semester, section, usn, assigned_by)
+       VALUES ${placeholders}`,
+      values,
+    );
+    await connection.commit();
+    connection.release();
+    connection = null;
+
+    const payload = await buildPracticalBatchPayload({
+      hod,
+      enrolledYear: batch.enrolled_year,
+      semester: batch.semester,
+      section: batch.section,
+    });
+
+    return res.status(201).json({
+      message: `Assigned ${usns.length} student${usns.length === 1 ? "" : "s"} to ${batch.batch_name}.`,
+      assignedBatchId: Number(batch.id),
+      ...payload,
+    });
+  } catch (err) {
+    if (connection) await connection.rollback();
+    console.error("Error assigning students to practical batch:", err);
+    return res.status(500).json({
+      message: "Failed to assign students to practical batch.",
+      error: err.message,
+    });
+  } finally {
+    if (connection) connection.release();
+  }
+};
+
+exports.removeStudentFromPracticalBatch = async (req, res) => {
+  try {
+    const hod = await verifyHodAccount(req, res);
+    if (!hod) return;
+
+    const batchId = Number(req.params.batchId);
+    const usn = String(req.params.usn || "")
+      .trim()
+      .toUpperCase();
+
+    if (!Number.isInteger(batchId) || batchId < 1 || !usn) {
+      return res
+        .status(400)
+        .json({ message: "Valid practical batch and USN are required." });
+    }
+
+    await ensurePracticalBatchTables();
+    const [[batch]] = await db.query(
+      `SELECT id, enrolled_year, semester, section, batch_name
+       FROM practical_batches
+       WHERE id = ? AND dept_code = ?`,
+      [batchId, hod.dept_code],
+    );
+    if (!batch) {
+      return res
+        .status(404)
+        .json({ message: "Practical batch not found for your department." });
+    }
+
+    const [deleteResult] = await db.query(
+      `DELETE FROM practical_batch_students
+       WHERE batch_id = ? AND UPPER(usn) = ? AND dept_code = ?`,
+      [batchId, usn, hod.dept_code],
+    );
+
+    if (deleteResult.affectedRows === 0) {
+      return res.status(404).json({
+        message: `${usn} is not assigned to ${batch.batch_name}.`,
+      });
+    }
+
+    const payload = await buildPracticalBatchPayload({
+      hod,
+      enrolledYear: batch.enrolled_year,
+      semester: batch.semester,
+      section: batch.section,
+    });
+
+    return res.json({
+      message: `Removed ${usn} from ${batch.batch_name}.`,
+      ...payload,
+    });
+  } catch (err) {
+    console.error("Error removing student from practical batch:", err);
+    return res.status(500).json({
+      message: "Failed to remove student from practical batch.",
+      error: err.message,
+    });
+  }
+};
+
+exports.deleteHodPracticalBatch = async (req, res) => {
+  try {
+    const hod = await verifyHodAccount(req, res);
+    if (!hod) return;
+
+    const batchId = Number(req.params.batchId);
+    if (!Number.isInteger(batchId) || batchId < 1) {
+      return res
+        .status(400)
+        .json({ message: "Valid practical batch ID is required." });
+    }
+
+    await ensurePracticalBatchTables();
+    const [[batch]] = await db.query(
+      `SELECT id, enrolled_year, semester, section, batch_name
+       FROM practical_batches
+       WHERE id = ? AND dept_code = ?`,
+      [batchId, hod.dept_code],
+    );
+    if (!batch) {
+      return res
+        .status(404)
+        .json({ message: "Practical batch not found for your department." });
+    }
+
+    await db.query(
+      `DELETE FROM practical_batch_students WHERE batch_id = ? AND dept_code = ?`,
+      [batchId, hod.dept_code],
+    );
+    await db.query(
+      `DELETE FROM practical_batches WHERE id = ? AND dept_code = ?`,
+      [batchId, hod.dept_code],
+    );
+
+    const payload = await buildPracticalBatchPayload({
+      hod,
+      enrolledYear: batch.enrolled_year,
+      semester: batch.semester,
+      section: batch.section,
+    });
+
+    return res.json({
+      message: `${batch.batch_name} removed successfully.`,
+      ...payload,
+    });
+  } catch (err) {
+    console.error("Error removing practical batch:", err);
+    return res.status(500).json({
+      message: "Failed to remove practical batch.",
+      error: err.message,
+    });
+  }
+};
+
+exports.getFacultyPracticalBatches = async (req, res) => {
+  try {
+    if (req.user?.role !== "faculty") {
+      return res.status(403).json({ message: "Faculty access is required." });
+    }
+
+    const facultyId = String(req.user.username || "").trim().toUpperCase();
+    const subjectCode = String(req.query.subject_code || "")
+      .trim()
+      .toUpperCase();
+    const semester = Number.parseInt(req.query.semester, 10);
+    const section = String(req.query.section || "").trim();
+    const academicYear = String(req.query.academic_year || "").trim();
+
+    if (
+      !facultyId ||
+      !subjectCode ||
+      !Number.isInteger(semester) ||
+      !section ||
+      !isValidAcademicYear(academicYear)
+    ) {
+      return res.status(400).json({
+        message: "Subject, semester, section, and academic year are required.",
+      });
+    }
+
+    const allocation = await getFacultySubjectAllocation(
+      db,
+      facultyId,
+      subjectCode,
+      semester,
+      section,
+      academicYear,
+    );
+    if (!allocation) {
+      return res
+        .status(404)
+        .json({ message: "This subject is not assigned to the faculty." });
+    }
+
+    await ensurePracticalBatchTables();
+
+    const branchValues = getStudentBranchValues(
+      allocation.dept_code,
+      allocation.dept_name,
+    );
+    const branchPlaceholders = branchValues
+      .map(() => "CONVERT(? USING utf8mb4) COLLATE utf8mb4_unicode_ci")
+      .join(", ");
+
+    const [classStudents] = await db.query(
+      `SELECT UPPER(sp.usn) AS usn, TRIM(COALESCE(sp.enrolled_year, '')) AS enrolled_year
+       FROM student_profiles sp
+       WHERE CAST(
+               REPLACE(LOWER(TRIM(sp.current_semester)), 'semester', '')
+               AS UNSIGNED
+             ) = ?
+         AND sp.academic_year = ?
+         AND UPPER(TRIM(sp.section)) = UPPER(TRIM(?))
+         AND CONVERT(UPPER(TRIM(sp.branch)) USING utf8mb4) COLLATE utf8mb4_unicode_ci
+           IN (${branchPlaceholders})`,
+      [semester, academicYear, section, ...branchValues],
+    );
+
+    const registeredUsns = new Set(classStudents.map((row) => row.usn));
+    const enrolledYears = [
+      ...new Set(
+        classStudents.map((row) => row.enrolled_year).filter(Boolean),
+      ),
+    ];
+    if (enrolledYears.length === 0) {
+      const startYear = academicYear.slice(0, 4);
+      if (/^\d{4}$/.test(startYear)) enrolledYears.push(startYear);
+    }
+
+    if (enrolledYears.length === 0) {
+      return res.json({ batches: [] });
+    }
+
+    const yearPlaceholders = enrolledYears.map(() => "?").join(", ");
+    const [batchRows] = await db.query(
+      `SELECT id, enrolled_year, semester, section, batch_number, batch_name
+       FROM practical_batches
+       WHERE dept_code = ?
+         AND enrolled_year IN (${yearPlaceholders})
+         AND (
+           TRIM(semester) = ''
+           OR CAST(REPLACE(LOWER(TRIM(semester)), 'semester', '') AS UNSIGNED) = ?
+         )
+         AND (
+           TRIM(section) = ''
+           OR UPPER(TRIM(section)) = UPPER(TRIM(?))
+         )
+       ORDER BY batch_number ASC`,
+      [allocation.dept_code, ...enrolledYears, semester, section],
+    );
+
+    if (batchRows.length === 0) {
+      return res.json({ batches: [] });
+    }
+
+    const batchIds = batchRows.map((row) => Number(row.id));
+    const idPlaceholders = batchIds.map(() => "?").join(", ");
+    const [studentRows] = await db.query(
+      `SELECT batch_id, UPPER(usn) AS usn
+       FROM practical_batch_students
+       WHERE batch_id IN (${idPlaceholders})
+       ORDER BY usn ASC`,
+      batchIds,
+    );
+
+    const studentsByBatchId = new Map();
+    studentRows.forEach((row) => {
+      const key = Number(row.batch_id);
+      if (registeredUsns.size > 0 && !registeredUsns.has(row.usn)) return;
+      if (!studentsByBatchId.has(key)) studentsByBatchId.set(key, []);
+      studentsByBatchId.get(key).push(row.usn);
+    });
+
+    const scopeMap = new Map();
+    batchRows.forEach((row) => {
+      const scopeKey = `${String(row.enrolled_year || "").trim()}|${String(row.semester || "").trim()}|${String(row.section || "").trim().toUpperCase()}`;
+      if (!scopeMap.has(scopeKey)) {
+        scopeMap.set(scopeKey, {
+          isExact:
+            String(row.semester || "").trim() !== "" &&
+            String(row.section || "").trim() !== "",
+          assignedTotal: 0,
+          rows: [],
+        });
+      }
+      const bucket = scopeMap.get(scopeKey);
+      const count = (studentsByBatchId.get(Number(row.id)) || []).length;
+      bucket.assignedTotal += count;
+      bucket.rows.push(row);
+    });
+
+    const scopes = Array.from(scopeMap.values());
+    const exactPopulatedScopes = scopes.filter(
+      (scope) => scope.isExact && scope.assignedTotal > 0,
+    );
+    const anyPopulatedScopes = scopes.filter(
+      (scope) => scope.assignedTotal > 0,
+    );
+    const exactScopes = scopes.filter((scope) => scope.isExact);
+
+    let chosenScopes = [];
+    if (exactPopulatedScopes.length > 0) {
+      chosenScopes = exactPopulatedScopes;
+    } else if (anyPopulatedScopes.length > 0) {
+      chosenScopes = anyPopulatedScopes;
+    } else if (exactScopes.length > 0) {
+      chosenScopes = [exactScopes[0]];
+    } else if (scopes.length > 0) {
+      chosenScopes = [scopes[0]];
+    }
+
+    const mergedByBatchNumber = new Map();
+    chosenScopes
+      .flatMap((scope) => scope.rows)
+      .forEach((row) => {
+        const batchNumber = Number(row.batch_number);
+        const rowStudentIds = studentsByBatchId.get(Number(row.id)) || [];
+        if (!mergedByBatchNumber.has(batchNumber)) {
+          mergedByBatchNumber.set(batchNumber, {
+            id: Number(row.id),
+            batchNumber,
+            batchName: row.batch_name,
+            studentIds: [...rowStudentIds],
+          });
+        } else {
+          const existing = mergedByBatchNumber.get(batchNumber);
+          const mergedSet = new Set([
+            ...existing.studentIds,
+            ...rowStudentIds,
+          ]);
+          existing.studentIds = [...mergedSet].sort();
+        }
+      });
+
+    const batches = Array.from(mergedByBatchNumber.values())
+      .sort((a, b) => a.batchNumber - b.batchNumber)
+      .map((batch) => ({
+        ...batch,
+        studentCount: batch.studentIds.length,
+      }));
+
+    return res.json({ batches });
+  } catch (err) {
+    console.error("Error fetching faculty practical batches:", err);
+    return res.status(500).json({
+      message: "Failed to fetch practical batches.",
       error: err.message,
     });
   }

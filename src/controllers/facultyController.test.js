@@ -64,3 +64,197 @@ test('faculty registration and profile fetching preserve the updated form contra
   assert.equal(body.profile.profilePhotoUrl, 'signed-photo-url');
   assert.equal(body.profile.pgCourse, 'Manual PG course');
 });
+
+test('faculty profile update updates fields, experience, and photo while locking ID and department', async () => {
+  let saved = {
+    facultyId: 'BH0001',
+    fullName: 'Old Name',
+    email: 'old@example.com',
+    title: 'Dr.',
+    department: 'Basic Science and Humanities (Others)',
+    designation: 'Assistant Professor',
+    pgStream: 'Science',
+    pgCourse: 'M.Sc Physics',
+    ugCourse: 'B.Sc',
+    teachingExpLecturerAsstProf: 1,
+    teachingExpAssocProf: 0,
+    teachingExpProf: 2,
+    industryExpYears: 0,
+    researchExpYears: 0,
+    otherExpYears: 0,
+    experienceAsOfDate: '2026-01-01',
+    declarationAccepted: true,
+  };
+  let updatedUsersEmail;
+  let updatedFacultyParams;
+  let updatedProfileParams;
+  let deletedIds = [];
+
+  const connection = {
+    beginTransaction: async () => {},
+    commit: async () => {},
+    rollback: async () => {},
+    release() {},
+    query: async (sql, values) => {
+      if (sql.includes('UPDATE users SET email')) updatedUsersEmail = values;
+      if (sql.includes('UPDATE faculty\n') || sql.includes('UPDATE faculty ')) updatedFacultyParams = values;
+      if (sql.includes('UPDATE faculty_profiles')) {
+        updatedProfileParams = values;
+        saved = JSON.parse(values[3]);
+      }
+      return [{ affectedRows: 1 }];
+    },
+  };
+  const db = {
+    getConnection: async () => connection,
+    query: async (sql) => {
+      if (sql.includes('FROM faculty_profiles')) {
+        return [[{
+          faculty_id: 'BH0001',
+          department: 'Basic Science and Humanities (Others)',
+          title: saved.title,
+          full_name: saved.fullName,
+          designation: saved.designation,
+          registration_data: JSON.stringify(saved),
+          profile_photo_public_id: 'old-photo',
+          signature_public_id: 'old-sig',
+        }]];
+      }
+      if (sql.includes('FROM users WHERE LOWER(email)')) return [[]];
+      return [[]];
+    },
+  };
+
+  const exports = {};
+  const dependencies = {
+    bcryptjs: { hash: async () => 'hash' },
+    '../config/db': db,
+    '../services/facultyExperience': require('../services/facultyExperience'),
+    '../services/facultyRegistration': require('../services/facultyRegistration'),
+    '../services/registrationImages': {
+      RegistrationImageError: class extends Error {},
+      uploadRegistrationImages: async (_files, role, _ids, options) => {
+        assert.equal(role, 'faculty');
+        assert.equal(options?.photoOnly, true);
+        return ['new-photo'];
+      },
+      deleteRegistrationImages: async (ids) => { deletedIds.push(...ids); },
+      getProfilePhotoUrl: (id) => `url:${id}`,
+    },
+  };
+
+  vm.runInNewContext(
+    fs.readFileSync(path.join(__dirname, 'facultyController.js'), 'utf8'),
+    { exports, require: (name) => dependencies[name], console },
+  );
+
+  let code = 200;
+  let body;
+  const res = {
+    status(value) { code = value; return this; },
+    json(value) { body = value; return this; },
+    set() {},
+  };
+
+  await exports.updateFacultyProfile({
+    user: { id: 42, role: 'faculty' },
+    files: { profilePhoto: [{ originalname: 'portrait.jpg' }] },
+    body: {
+      facultyId: 'EVIL999',
+      department: 'Computer Science and Engineering',
+      fullName: 'Updated Faculty Name',
+      email: 'updated@example.com',
+      title: 'Prof.',
+      designation: 'Associate Professor',
+      teachingExpLecturerAsstProf: '3.5',
+    },
+  }, res);
+
+  assert.equal(code, 200);
+  assert.deepEqual(Array.from(updatedUsersEmail), ['updated@example.com', 42]);
+  assert.equal(updatedFacultyParams[0], 'Prof. Updated Faculty Name');
+  assert.equal(updatedProfileParams[4], 'new-photo');
+  assert.deepEqual(deletedIds, ['old-photo']);
+  assert.equal(body.profile.facultyId, 'BH0001');
+  assert.equal(body.profile.department, 'Basic Science and Humanities (Others)');
+  assert.equal(body.profile.fullName, 'Updated Faculty Name');
+  assert.equal(body.profile.profilePhotoUrl, 'url:new-photo');
+  assert.equal(body.profile.totalProfessionalExperience, 5.5);
+});
+
+test('changePassword validates current password and updates user and faculty hashes', async () => {
+  let updatedQueries = [];
+  const connection = {
+    beginTransaction: async () => {},
+    commit: async () => {},
+    rollback: async () => {},
+    release() {},
+    query: async (sql, values) => {
+      updatedQueries.push({ sql, values });
+      return [{ affectedRows: 1 }];
+    },
+  };
+  const db = {
+    getConnection: async () => connection,
+    query: async (sql) => {
+      if (sql.includes('SELECT id, password_hash, role FROM users')) {
+        return [[{ id: 7, password_hash: 'stored-hash', role: 'faculty' }]];
+      }
+      return [[]];
+    },
+  };
+
+  const exports = {};
+  const dependencies = {
+    bcryptjs: {
+      compare: async (plain) => plain === 'OldPass123!',
+      genSalt: async () => 'salt',
+      hash: async (pw) => `hashed:${pw}`,
+    },
+    jsonwebtoken: { sign: () => 'jwt' },
+    '../config/db': db,
+    '../services/firstLoginOtp': { createFirstLoginService: () => ({}) },
+    '../services/otpMailer': { sendFirstLoginOtp: async () => {} },
+    '../services/hodProfiles': { createHodProfileService: () => ({}) },
+    '../services/registrationImages': {
+      RegistrationImageError: class extends Error {},
+      uploadRegistrationImages: async () => [],
+      deleteRegistrationImages: async () => {},
+    },
+  };
+
+  vm.runInNewContext(
+    fs.readFileSync(path.join(__dirname, 'authController.js'), 'utf8'),
+    { exports, require: (name) => dependencies[name], console, process },
+  );
+
+  const makeRes = () => {
+    const res = {
+      statusCode: 200,
+      body: null,
+      status(code) { this.statusCode = code; return this; },
+      json(payload) { this.body = payload; return this; },
+      set() {},
+    };
+    return res;
+  };
+
+  const wrongRes = makeRes();
+  await exports.changePassword({
+    user: { id: 7, username: 'EC0001' },
+    body: { currentPassword: 'WrongPassword', newPassword: 'NewPassword1!', confirmPassword: 'NewPassword1!' },
+  }, wrongRes);
+  assert.equal(wrongRes.statusCode, 400);
+  assert.equal(wrongRes.body.message, 'Current password is incorrect.');
+
+  const okRes = makeRes();
+  await exports.changePassword({
+    user: { id: 7, username: 'EC0001' },
+    body: { currentPassword: 'OldPass123!', newPassword: 'NewPassword1!', confirmPassword: 'NewPassword1!' },
+  }, okRes);
+  assert.equal(okRes.statusCode, 200);
+  assert.equal(okRes.body.message, 'Password updated successfully.');
+  assert.equal(updatedQueries.length, 2);
+  assert.deepEqual(Array.from(updatedQueries[0].values), ['hashed:NewPassword1!', 7]);
+  assert.deepEqual(Array.from(updatedQueries[1].values), ['hashed:NewPassword1!', 'EC0001']);
+});
