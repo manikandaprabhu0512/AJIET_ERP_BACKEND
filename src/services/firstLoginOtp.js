@@ -34,9 +34,9 @@ function createFirstLoginService(db, sendMail, now = Date.now) {
     if (!rows.length || rows[0].consumed) throw fail('Verification session expired. Please log in again.', 401);
     return rows[0];
   }
-  async function issue(connection, user, source, passwordSnapshot, previous) {
+  async function issue(connection, user, source, passwordSnapshot, previous, { skipCooldown = false } = {}) {
     const time = now();
-    if (previous && time - Number(previous.sent_at) < COOLDOWN) throw fail('Please wait 60 seconds before requesting another OTP.', 429);
+    if (!skipCooldown && previous && time - Number(previous.sent_at) < COOLDOWN) throw fail('Please wait 60 seconds before requesting another OTP.', 429);
     const sameWindow = previous && time - Number(previous.window_start) < 3600000;
     const sends = sameWindow ? Number(previous.sends) + 1 : 1;
     if (sends > 10) throw fail('OTP request limit reached. Please try again in an hour.', 429);
@@ -71,6 +71,55 @@ function createFirstLoginService(db, sendMail, now = Date.now) {
         const row = await lockedSession(connection, token);
         if (now() - Number(row.sent_at) > 30 * 60 * 1000 || row.grant_hash || account.password_hash !== row.password_snapshot) throw fail('Please log in again to request an OTP.', 401);
         return issue(connection, { ...parseUser(row), email: account.email }, row.source, row.password_snapshot, row);
+      });
+    },
+    async updateEmail(token, nextEmail) {
+      const cleanEmail = typeof nextEmail === 'string' ? nextEmail.trim().toLowerCase() : '';
+      if (!cleanEmail || cleanEmail.length > 255 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        throw fail('Please enter a valid email address.', 400);
+      }
+      const [rows] = await db.query('SELECT username, source FROM first_login_challenges WHERE session_hash = ?', [hash(String(token))]);
+      if (!rows.length) throw fail('Verification session expired. Please log in again.', 401);
+      return transaction(async connection => {
+        const account = await lockAccount(connection, rows[0].source, rows[0].username);
+        const row = await lockedSession(connection, token);
+        const user = parseUser(row);
+        if (user.role !== 'student') {
+          throw fail('Email update during OTP verification is available for student accounts only.', 403);
+        }
+        if (now() - Number(row.sent_at) > 30 * 60 * 1000 || row.grant_hash || account.password_hash !== row.password_snapshot) {
+          throw fail('Please log in again to update your email.', 401);
+        }
+        if (String(account.email || '').trim().toLowerCase() === cleanEmail) {
+          throw fail('Please enter a different email address.', 400);
+        }
+        const [duplicateRows] = await connection.query(
+          'SELECT id FROM users WHERE LOWER(email) = ? AND UPPER(username) <> ? LIMIT 1',
+          [cleanEmail, row.username],
+        );
+        if (duplicateRows.length > 0) {
+          throw fail('This email address is already registered with another account.', 409);
+        }
+        const challenge = await issue(
+          connection,
+          { ...user, email: cleanEmail },
+          row.source,
+          row.password_snapshot,
+          row,
+          { skipCooldown: true },
+        );
+        await connection.query(
+          'UPDATE users SET email = ? WHERE UPPER(username) = ? AND role = ?',
+          [cleanEmail, row.username, user.role],
+        );
+        await connection.query(
+          'UPDATE student_profiles SET email = ? WHERE UPPER(usn) = ?',
+          [cleanEmail, row.username],
+        );
+        return {
+          ...challenge,
+          message: 'Email updated successfully. A new OTP has been sent to your email.',
+        };
       });
     },
     async verify(token, otp) {

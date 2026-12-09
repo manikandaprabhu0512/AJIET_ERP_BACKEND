@@ -60,7 +60,7 @@ CREATE TABLE IF NOT EXISTS curriculum_subjects (
   subject_code VARCHAR(20) NOT NULL,
   subject_name VARCHAR(200) NOT NULL,
   subject_category VARCHAR(40) NOT NULL,
-  teaching_hours SMALLINT UNSIGNED NOT NULL,
+  teaching_hours VARCHAR(30) NOT NULL DEFAULT '0:0:0:0',
   credits SMALLINT UNSIGNED NOT NULL DEFAULT 0,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   UNIQUE KEY unique_curriculum_subject_sequence (dept_code, scheme_year, semester, subject_number),
@@ -170,4 +170,36 @@ CREATE TABLE IF NOT EXISTS faculty_message_reads (
   usn VARCHAR(20) NOT NULL,
   read_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (message_id, usn)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 6. Practical Lab Student Batches
+CREATE TABLE IF NOT EXISTS practical_batches (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  dept_code VARCHAR(10) NOT NULL,
+  enrolled_year VARCHAR(10) NOT NULL,
+  semester VARCHAR(30) NOT NULL DEFAULT '',
+  section VARCHAR(30) NOT NULL DEFAULT '',
+  batch_number INT UNSIGNED NOT NULL,
+  batch_name VARCHAR(40) NOT NULL,
+  created_by VARCHAR(30) NOT NULL DEFAULT '',
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_practical_batch
+    (dept_code, enrolled_year, semester, section, batch_number),
+  INDEX idx_practical_batch_scope (dept_code, enrolled_year, semester, section)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS practical_batch_students (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  batch_id BIGINT UNSIGNED NOT NULL,
+  dept_code VARCHAR(10) NOT NULL,
+  enrolled_year VARCHAR(10) NOT NULL,
+  semester VARCHAR(30) NOT NULL DEFAULT '',
+  section VARCHAR(30) NOT NULL DEFAULT '',
+  usn VARCHAR(20) NOT NULL,
+  assigned_by VARCHAR(30) NOT NULL DEFAULT '',
+  assigned_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_practical_student_scope
+    (dept_code, enrolled_year, semester, section, usn),
+  INDEX idx_practical_student_batch (batch_id),
+  FOREIGN KEY (batch_id) REFERENCES practical_batches(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
