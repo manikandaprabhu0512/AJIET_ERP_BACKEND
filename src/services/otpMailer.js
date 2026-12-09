@@ -1,6 +1,7 @@
 const nodemailer = require('nodemailer');
+const { otpEmailTemplate } = require('./otpEmailTemplate');
 
-async function sendFirstLoginOtp(email, otp) {
+async function sendFirstLoginOtp(email, otp, { username = 'AJIET user' } = {}) {
   const user = process.env.SMTP_USER;
   const pass = process.env.SMTP_PASS;
   if (!user || !pass || /replace|your[-_]|example/i.test(`${user} ${pass}`)) {
@@ -16,12 +17,23 @@ async function sendFirstLoginOtp(email, otp) {
     connectionTimeout: 10000, greetingTimeout: 10000, socketTimeout: 15000,
     logger: false, debug: false,
   });
+  const configuredFrom = process.env.SMTP_FROM || user;
+  const parsedAddress = (configuredFrom.match(/<([^<>]+)>/)?.[1] || configuredFrom).trim();
+  const fromAddress = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(parsedAddress) ? parsedAddress : user;
+  const senderName = (process.env.MAIL_FROM_NAME || 'AJIET ERP System').replace(/\s*<[^>]*>/g, '').trim() || 'AJIET ERP System';
   try {
     await transport.sendMail({
-      from: process.env.SMTP_FROM || `AJIET ERP <${user}>`,
+      from: {
+        name: senderName,
+        address: fromAddress,
+      },
       to: email,
-      subject: 'AJIET ERP — First login verification code',
-      text: `Your AJIET ERP first login verification code is ${otp}.\n\nThis code expires in 5 minutes. Do not share it with anyone. If you did not request this code, ignore this email.`,
+      ...otpEmailTemplate(otp, {
+        username,
+        recipientEmail: email,
+        loginUrl: new URL('/login', process.env.CLIENT_URL || 'http://localhost:5174').href,
+        logoUrl: process.env.MAIL_LOGO_URL || '',
+      }),
     });
   } catch {
     const error = new Error('Unable to send the verification email. Please try again later or contact the administrator.');
