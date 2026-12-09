@@ -7,11 +7,14 @@ const { createFirstLoginService, hash } = require('./firstLoginOtp');
 async function fixture(role = 'student', source = 'users') {
   let time = Date.now(), row, backup;
   const account = { email: 'registered@example.com', password_hash: await bcrypt.hash('Initial123', 4), is_first_login: true };
+  const studentProfile = { email: account.email };
   const facultyAccount = { ...account };
+  let existingEmailTaken = false;
   const deliveries = [];
   let sendFails = false;
   const query = async (sql, args) => {
     if (sql.startsWith('SELECT password_hash')) return [[{ ...account }]];
+    if (sql.includes('SELECT id FROM users WHERE LOWER(email)')) return [existingEmailTaken ? [{ id: 99 }] : []];
     if (sql.startsWith('SELECT')) {
       const match = sql.includes('session_hash') ? row?.session_hash === args[0] : row?.username === args[0];
       return [match ? [{ ...row }] : []];
@@ -22,15 +25,17 @@ async function fixture(role = 'student', source = 'users') {
     } else if (sql.includes('SET attempts')) row.attempts++;
     else if (sql.includes('SET grant_hash')) [row.grant_hash, row.grant_expires_at, row.otp_hash] = args;
     else if (sql.includes('SET consumed')) { row.consumed = true; row.grant_hash = null; }
+    else if (sql.startsWith('UPDATE users SET email')) { account.email = args[0]; }
+    else if (sql.startsWith('UPDATE student_profiles SET email')) { studentProfile.email = args[0]; }
     else if (sql.startsWith('UPDATE users')) { account.password_hash = args[0]; account.is_first_login = false; }
     else if (sql.startsWith('UPDATE faculty')) { facultyAccount.password_hash = args[0]; facultyAccount.is_first_login = false; }
     else throw new Error(`Unhandled SQL: ${sql}`);
     return [{ affectedRows: 1 }];
   };
   const db = { query, getConnection: async () => ({
-    query, beginTransaction: async () => { backup = structuredClone({ row, account, facultyAccount }); },
+    query, beginTransaction: async () => { backup = structuredClone({ row, account, studentProfile, facultyAccount }); },
     commit: async () => {}, rollback: async () => {
-      row = backup.row; Object.assign(account, backup.account); Object.assign(facultyAccount, backup.facultyAccount);
+      row = backup.row; Object.assign(account, backup.account); Object.assign(studentProfile, backup.studentProfile); Object.assign(facultyAccount, backup.facultyAccount);
     }, release() {},
   }) };
   const service = createFirstLoginService(db, async (email, otp) => {
@@ -38,7 +43,8 @@ async function fixture(role = 'student', source = 'users') {
     deliveries.push({ email, otp });
   }, () => time);
   const user = { id: 17, username: role === 'faculty' ? 'EC0001' : '4JK25EC010', role, name: 'Test Name', email: account.email };
-  return { service, account, facultyAccount, user, deliveries, row: () => row,
+  return { service, account, studentProfile, facultyAccount, user, deliveries, row: () => row,
+    setEmailTaken: (flag) => { existingEmailTaken = flag; },
     advance: ms => { time += ms; }, failSend: () => { sendFails = true; },
     start: () => service.start(user, source, account.password_hash) };
 }
@@ -121,4 +127,25 @@ test('SMTP failures roll back challenges; resend is limited to ten sends per hou
   g.advance(60000);
   await assert.rejects(g.service.resend(response.challengeToken), /limit reached/);
   assert.equal(g.deliveries.length, 10);
+});
+
+test('students can update their registered email during first login, persist it, and receive a fresh OTP', async () => {
+  const f = await fixture('student');
+  const first = await f.start();
+  await assert.rejects(f.service.updateEmail(first.challengeToken, 'bad-email'), /valid email/);
+  await assert.rejects(f.service.updateEmail(first.challengeToken, 'registered@example.com'), /different email/);
+  f.setEmailTaken(true);
+  await assert.rejects(f.service.updateEmail(first.challengeToken, 'taken@example.com'), /already registered/);
+  f.setEmailTaken(false);
+
+  const updated = await f.service.updateEmail(first.challengeToken, ' Corrected@Example.com ');
+  assert.equal(f.account.email, 'corrected@example.com');
+  assert.equal(f.studentProfile.email, 'corrected@example.com');
+  assert.equal(updated.maskedEmail, 'c***@example.com');
+  assert.match(updated.message, /Email updated successfully/);
+  assert.equal(f.deliveries.length, 2);
+  assert.equal(f.deliveries[1].email, 'corrected@example.com');
+  await assert.rejects(f.service.verify(first.challengeToken, f.deliveries[0].otp), /expired/);
+  const verified = await f.service.verify(updated.challengeToken, f.deliveries[1].otp);
+  assert.ok(verified.passwordToken);
 });

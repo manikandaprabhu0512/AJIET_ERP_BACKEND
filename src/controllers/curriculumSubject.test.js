@@ -24,7 +24,7 @@ function setup(duplicate = false) {
     require: (name) => name === '../config/db' ? { getConnection: async () => connection } : {},
   });
   const res = { status(code) { this.code = code; return this; }, json(body) { this.body = body; return this; } };
-  const body = { deptCode: 'EC', schemeYear: '25', semester: 3, subjectCode: ' custom-101 ', subjectName: 'Custom Subject', subjectCategory: 'PCC', teachingHours: 40, credits: 0 };
+  const body = { deptCode: 'EC', schemeYear: '25', semester: 3, subjectCode: ' custom-101 ', subjectName: 'Custom Subject', subjectCategory: 'PCC', teachingHours: '3:0:2:0', credits: 0 };
   return { create: exports.createCurriculumSubject, calls, res, body };
 }
 
@@ -60,4 +60,20 @@ test('duplicates return a clear error and roll back the transaction', async () =
   assert.equal(app.res.code, 409);
   assert.match(app.res.body.message, /subject code already exists/);
   assert.equal(app.calls.rolledBack, true);
+});
+
+test('normalizes L:T:P:S ratio spacing and rejects invalid teaching hours formats', async () => {
+  const valid = setup();
+  await valid.create({ body: { ...valid.body, teachingHours: ' 3 : 0 : 2 : 0 ' } }, valid.res);
+  assert.equal(valid.res.code, 201);
+  assert.equal(valid.res.body.subject.teaching_hours, '3:0:2:0');
+  assert.equal(valid.calls.values[7], '3:0:2:0');
+
+  for (const teachingHours of ['', '40', '3:0:2', '0:0:0:0', '3:0:-1:0', 'L:T:P:S']) {
+    const invalid = setup();
+    await invalid.create({ body: { ...invalid.body, teachingHours } }, invalid.res);
+    assert.equal(invalid.res.code, 400);
+    assert.match(invalid.res.body.message, /L:T:P:S/);
+    assert.equal(invalid.calls.values, undefined);
+  }
 });

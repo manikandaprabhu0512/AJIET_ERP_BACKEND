@@ -65,12 +65,12 @@ function facultyTable(rows) {
 
 const subjectColumns = columns([
   ['scheme_year', 'Scheme Year'], ['semester', 'Semester'], ['subject_code', 'Subject Code'], ['subject_name', 'Subject Name'],
-  ['subject_category', 'Subject Category'], ['teaching_hours', 'Teaching Hours'], ['credits', 'Credits'],
+  ['subject_category', 'Subject Category'], ['teaching_hours', 'Teaching Hours/Week (L:T:P:S)'], ['credits', 'Credits'],
 ]);
 const allotmentColumns = columns([
   ['academic_year', 'Academic Year'], ['scheme_year', 'Scheme Year'], ['semester', 'Semester'], ['section', 'Section'],
   ['subject_code', 'Subject Code'], ['subject_name', 'Subject Name'], ['faculty_id', 'Faculty ID'], ['faculty_name', 'Faculty Name'],
-  ['subject_category', 'Subject Category'], ['teaching_hours', 'Teaching Hours'], ['credits', 'Credits'],
+  ['subject_category', 'Subject Category'], ['teaching_hours', 'Teaching Hours/Week (L:T:P:S)'], ['credits', 'Credits'],
 ]);
 
 module.exports = { studentTables, facultyTable, subjectColumns, allotmentColumns, iaResults };

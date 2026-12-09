@@ -187,3 +187,179 @@ exports.getFacultyProfile = async (req, res) => {
     return res.status(500).json({ message: 'Unable to fetch faculty profile.' });
   }
 };
+
+const todayIso = () => new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit',
+}).format(new Date());
+
+exports.updateFacultyProfile = async (req, res) => {
+  let connection;
+  let committed = false;
+  const uploadedIds = [];
+  const replacedPublicIds = [];
+
+  try {
+    if (req.user?.role !== 'faculty') {
+      return res.status(403).json({ message: 'Faculty access is required.' });
+    }
+
+    const incoming = req.body;
+    if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) {
+      return res.status(400).json({ message: 'Profile update details are required.' });
+    }
+
+    const [rows] = await db.query(
+      `SELECT faculty_id, department, title, full_name, designation, registration_data,
+              profile_photo_public_id, signature_public_id
+       FROM faculty_profiles
+       WHERE user_id = ?
+       LIMIT 1`,
+      [req.user.id],
+    );
+    if (rows.length === 0) {
+      return res.status(404).json({ message: 'Faculty profile not found.' });
+    }
+
+    const existingRow = rows[0];
+    const existingData = typeof existingRow.registration_data === 'string'
+      ? JSON.parse(existingRow.registration_data)
+      : existingRow.registration_data || {};
+
+    const lockedFacultyId = String(existingRow.faculty_id || existingData.facultyId || '').trim().toUpperCase();
+    const lockedDepartment = String(existingRow.department || existingData.department || '').trim();
+    const fullName = typeof incoming.fullName === 'string' ? incoming.fullName.trim() : String(existingData.fullName || existingRow.full_name || '').trim();
+    const email = typeof incoming.email === 'string' ? incoming.email.trim().toLowerCase() : String(existingData.email || '').trim().toLowerCase();
+    const title = typeof incoming.title === 'string' ? incoming.title.trim() : String(existingData.title || existingRow.title || '').trim();
+    const designation = typeof incoming.designation === 'string' ? incoming.designation.trim() : String(existingData.designation || existingRow.designation || '').trim();
+
+    if (!fullName || !designation || !email) {
+      return res.status(400).json({ message: 'Full name, email, and designation are required.' });
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return res.status(400).json({ message: 'A valid email address is required.' });
+    }
+
+    const experienceFields = [
+      'teachingExpLecturerAsstProf', 'teachingExpAssocProf', 'teachingExpProf',
+      'industryExpYears', 'researchExpYears', 'otherExpYears',
+    ];
+    const experienceEdited = experienceFields.some((field) => incoming[field] !== undefined);
+    const mergedRaw = {
+      ...existingData,
+      ...incoming,
+      facultyId: lockedFacultyId,
+      department: lockedDepartment,
+      fullName,
+      email,
+      title,
+      designation,
+      declarationAccepted: true,
+      experienceAsOfDate: experienceEdited
+        ? todayIso()
+        : existingData.experienceAsOfDate || todayIso(),
+    };
+
+    let updatedData;
+    try {
+      updatedData = prepareFacultyRegistration(mergedRaw);
+      Object.assign(updatedData, prepareExperience(mergedRaw));
+      Object.assign(updatedData, {
+        facultyId: lockedFacultyId,
+        fullName,
+        email,
+        title,
+        department: lockedDepartment,
+        designation,
+      });
+    } catch (error) {
+      return res.status(400).json({ message: error.message });
+    }
+
+    const [duplicateEmail] = await db.query(
+      'SELECT id FROM users WHERE LOWER(email) = ? AND id <> ? LIMIT 1',
+      [email, req.user.id],
+    );
+    if (duplicateEmail.length > 0) {
+      return res.status(409).json({ message: 'Another account already uses this email address.' });
+    }
+
+    let nextPhotoPublicId = existingRow.profile_photo_public_id;
+    let nextSignaturePublicId = existingRow.signature_public_id;
+
+    if (req.files?.profilePhoto?.[0]) {
+      const [photoId] = await uploadRegistrationImages(req.files, 'faculty', uploadedIds, { photoOnly: true });
+      if (existingRow.profile_photo_public_id) replacedPublicIds.push(existingRow.profile_photo_public_id);
+      nextPhotoPublicId = photoId;
+    }
+    if (req.files?.signature?.[0]) {
+      const [signatureId] = await uploadRegistrationImages(req.files, 'faculty', uploadedIds, { signatureOnly: true });
+      if (existingRow.signature_public_id) replacedPublicIds.push(existingRow.signature_public_id);
+      nextSignaturePublicId = signatureId;
+    }
+
+    const displayName = `${title} ${fullName}`.trim();
+    const mobile = typeof updatedData.mobile === 'string' ? updatedData.mobile : '';
+
+    connection = await db.getConnection();
+    await connection.beginTransaction();
+
+    await connection.query(
+      'UPDATE users SET email = ? WHERE id = ?',
+      [email, req.user.id],
+    );
+
+    await connection.query(
+      `UPDATE faculty
+       SET name = ?, designation = ?, email = ?, mobile = ?
+       WHERE UPPER(faculty_id) = ?`,
+      [displayName, designation, email, mobile, lockedFacultyId],
+    );
+
+    await connection.query(
+      `UPDATE faculty_profiles
+       SET title = ?, full_name = ?, designation = ?, registration_data = ?,
+           profile_photo_public_id = ?, signature_public_id = ?
+       WHERE user_id = ?`,
+      [
+        title,
+        fullName,
+        designation,
+        JSON.stringify(updatedData),
+        nextPhotoPublicId,
+        nextSignaturePublicId,
+        req.user.id,
+      ],
+    );
+
+    await connection.commit();
+    committed = true;
+
+    if (replacedPublicIds.length > 0) {
+      await deleteRegistrationImages(replacedPublicIds);
+    }
+
+    res.set('Cache-Control', 'private, no-store');
+    return res.json({
+      message: 'Faculty profile updated successfully.',
+      profile: {
+        ...visibleFacultyProfile(calculateExperience(updatedData)),
+        profilePhotoUrl: require('../services/registrationImages').getProfilePhotoUrl(nextPhotoPublicId),
+      },
+    });
+  } catch (error) {
+    if (connection && !committed) {
+      await connection.rollback().catch((rollbackError) => console.error('Faculty profile update rollback failed:', rollbackError.code));
+    }
+    if (error instanceof RegistrationImageError) {
+      return res.status(error.status).json({ message: error.message });
+    }
+    if (error.code === 'ER_DUP_ENTRY') {
+      return res.status(409).json({ message: 'This email address is already registered to another user.' });
+    }
+    console.error('Faculty profile update error:', error);
+    return res.status(500).json({ message: 'Unable to update faculty profile.' });
+  } finally {
+    if (connection) connection.release();
+    if (!committed && uploadedIds.length) await deleteRegistrationImages(uploadedIds);
+  }
+};
