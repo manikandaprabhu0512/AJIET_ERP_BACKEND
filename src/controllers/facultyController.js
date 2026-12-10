@@ -4,6 +4,33 @@ const { prepareExperience, calculateExperience } = require('../services/facultyE
 const { prepareFacultyRegistration, visibleFacultyProfile } = require('../services/facultyRegistration');
 const { RegistrationImageError, uploadRegistrationImages, deleteRegistrationImages } = require('../services/registrationImages');
 
+function parseFacultyMobile(rawMobile, rawCountryCode) {
+  const raw = typeof rawMobile === 'string' ? rawMobile.trim() : '';
+  const explicitCode = typeof rawCountryCode === 'string' ? rawCountryCode.trim() : '';
+  const prefixedMatch = raw.match(/^(\+\d{1,4})\s+(.+)$/);
+  const dialCode = explicitCode || (prefixedMatch ? prefixedMatch[1] : '+91');
+  const digits = (prefixedMatch ? prefixedMatch[2] : raw).replace(/\D/g, '');
+  return {
+    dialCode,
+    digits,
+    formatted: digits ? `${dialCode} ${digits}` : '',
+    variants: dialCode === '+91'
+      ? [`+91${digits}`, digits]
+      : [`${dialCode}${digits}`],
+  };
+}
+
+function phoneValidationError(parsed) {
+  if (!parsed || !parsed.digits) return 'Mobile number is required.';
+  if (parsed.dialCode === '+91') {
+    return /^\d{10}$/.test(parsed.digits) ? '' : 'Indian phone numbers must contain 10 digits.';
+  }
+  const dialDigits = parsed.dialCode.replace(/\D/g, '');
+  return /^\d{6,15}$/.test(parsed.digits) && dialDigits.length + parsed.digits.length <= 15
+    ? ''
+    : 'Enter a valid phone number (6 to 15 digits including country code).';
+}
+
 exports.registerFaculty = async (req, res) => {
   let connection;
   let committed = false;
@@ -37,8 +64,13 @@ exports.registerFaculty = async (req, res) => {
         message: 'Full name, email, department, and designation are required.'
       });
     }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
       return res.status(400).json({ message: 'A valid email address is required.' });
+    }
+    const parsedMobile = parseFacultyMobile(data.mobile, data.mobileCountryCode);
+    const mobileErr = phoneValidationError(parsedMobile);
+    if (mobileErr) {
+      return res.status(400).json({ message: mobileErr });
     }
     if (password !== facultyId && password.length < 8) {
       return res.status(400).json({ message: 'Initial password must be at least 8 characters.' });
@@ -48,7 +80,15 @@ exports.registerFaculty = async (req, res) => {
     try {
       registrationData = prepareFacultyRegistration(data);
       Object.assign(registrationData, prepareExperience({ ...data, designation }));
-      Object.assign(registrationData, { facultyId, fullName, email, title, department, designation });
+      Object.assign(registrationData, {
+        facultyId,
+        fullName,
+        email,
+        title,
+        department,
+        designation,
+        mobile: parsedMobile.formatted,
+      });
     } catch (error) {
       return res.status(400).json({ message: error.message });
     }
@@ -74,12 +114,42 @@ exports.registerFaculty = async (req, res) => {
     }
 
     const [existingUsers] = await db.query(
-      'SELECT id FROM users WHERE username = ? OR email = ? LIMIT 1',
+      'SELECT UPPER(username) AS username, LOWER(email) AS email FROM users WHERE UPPER(username) = ? OR LOWER(email) = ? LIMIT 1',
       [facultyId, email],
     );
     if (existingUsers.length) {
+      const matched = existingUsers[0];
+      if (matched.email === email && matched.username !== facultyId) {
+        return res.status(409).json({ message: 'This email address is already registered.' });
+      }
+      if (matched.username === facultyId) {
+        return res.status(409).json({ message: 'This Faculty ID is already registered.' });
+      }
       return res.status(409).json({
         message: 'A faculty account with this Faculty ID or email is already registered.'
+      });
+    }
+
+    const [existingFaculty] = await db.query(
+      'SELECT faculty_id, LOWER(email) AS email FROM faculty WHERE UPPER(faculty_id) = ? OR LOWER(email) = ? LIMIT 1',
+      [facultyId, email],
+    );
+    if (existingFaculty.length) {
+      if (existingFaculty[0].email === email) {
+        return res.status(409).json({ message: 'This email address is already registered.' });
+      }
+      return res.status(409).json({ message: 'This Faculty ID is already registered.' });
+    }
+
+    const [existingMobile] = await db.query(
+      `SELECT faculty_id FROM faculty
+       WHERE REPLACE(REPLACE(TRIM(COALESCE(mobile, '')), ' ', ''), '-', '') IN (?)
+       LIMIT 1`,
+      [parsedMobile.variants],
+    );
+    if (existingMobile.length) {
+      return res.status(409).json({
+        message: 'This mobile number is already registered to another faculty account.'
       });
     }
 
@@ -105,7 +175,7 @@ exports.registerFaculty = async (req, res) => {
         departmentRows[0].dept_code,
         designation,
         email,
-        typeof data.mobile === 'string' ? data.mobile : '',
+        parsedMobile.formatted,
         passwordHash
       ]
     );
@@ -235,7 +305,7 @@ exports.updateFacultyProfile = async (req, res) => {
     if (!fullName || !designation || !email) {
       return res.status(400).json({ message: 'Full name, email, and designation are required.' });
     }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
       return res.status(400).json({ message: 'A valid email address is required.' });
     }
 
@@ -281,6 +351,26 @@ exports.updateFacultyProfile = async (req, res) => {
     );
     if (duplicateEmail.length > 0) {
       return res.status(409).json({ message: 'Another account already uses this email address.' });
+    }
+
+    const rawUpdatedMobile = typeof updatedData.mobile === 'string' ? updatedData.mobile.trim() : '';
+    if (rawUpdatedMobile) {
+      const parsedUpdateMobile = parseFacultyMobile(rawUpdatedMobile, updatedData.mobileCountryCode);
+      const updateMobileErr = phoneValidationError(parsedUpdateMobile);
+      if (updateMobileErr) {
+        return res.status(400).json({ message: updateMobileErr });
+      }
+      const [duplicateMobile] = await db.query(
+        `SELECT faculty_id FROM faculty
+         WHERE UPPER(faculty_id) <> ?
+           AND REPLACE(REPLACE(TRIM(COALESCE(mobile, '')), ' ', ''), '-', '') IN (?)
+         LIMIT 1`,
+        [lockedFacultyId, parsedUpdateMobile.variants],
+      );
+      if (duplicateMobile.length > 0) {
+        return res.status(409).json({ message: 'This mobile number is already registered to another faculty account.' });
+      }
+      updatedData.mobile = parsedUpdateMobile.formatted;
     }
 
     let nextPhotoPublicId = existingRow.profile_photo_public_id;

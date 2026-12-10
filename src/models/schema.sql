@@ -75,7 +75,9 @@ CREATE TABLE IF NOT EXISTS student_profiles (
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
   INDEX idx_student_profiles_usn (usn),
-  UNIQUE KEY unique_student_abc_id (abc_id)
+  UNIQUE KEY unique_student_abc_id (abc_id),
+  UNIQUE KEY unique_student_mobile (mobile_country_code, mobile),
+  UNIQUE KEY unique_student_aadhaar (aadhaar_number)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- 3. Faculty Registration Profiles

@@ -17,6 +17,20 @@ const generateToken = (user) => {
   );
 };
 
+// Helper to validate phone numbers (strictly 10 digits for Indian +91 numbers)
+const phoneValidationError = (number, dialCode = '+91') => {
+  const cleanNumber = typeof number === 'string' ? number.replace(/\D/g, '') : '';
+  const cleanDial = typeof dialCode === 'string' && dialCode.trim() ? dialCode.trim() : '+91';
+  if (!cleanNumber) return '';
+  if (cleanDial === '+91') {
+    return /^\d{10}$/.test(cleanNumber) ? '' : 'Indian phone numbers must contain 10 digits.';
+  }
+  const dialDigits = cleanDial.replace(/\D/g, '');
+  return /^\d{6,15}$/.test(cleanNumber) && dialDigits.length + cleanNumber.length <= 15
+    ? ''
+    : 'Enter a valid phone number (6 to 15 digits including country code).';
+};
+
 // 1. Register a new student
 exports.registerStudent = async (req, res) => {
   let connection;
@@ -32,10 +46,51 @@ exports.registerStudent = async (req, res) => {
     const usn = typeof data.usn === 'string' ? data.usn.trim().toUpperCase() : '';
     const email = typeof data.email === 'string' ? data.email.trim().toLowerCase() : '';
     const abcId = typeof data.abcId === 'string' ? data.abcId.trim() : '';
+    const aadhaarNumber = typeof data.aadhaarNumber === 'string' ? data.aadhaarNumber.replace(/\D/g, '') : '';
+    const mobileCountryCode = typeof data.mobileCountryCode === 'string' && data.mobileCountryCode.trim()
+      ? data.mobileCountryCode.trim()
+      : '+91';
+    const mobile = typeof data.mobile === 'string' ? data.mobile.replace(/\D/g, '') : '';
+    const fatherMobileCountryCode = typeof data.fatherMobileCountryCode === 'string' && data.fatherMobileCountryCode.trim()
+      ? data.fatherMobileCountryCode.trim()
+      : '+91';
+    const fatherMobile = typeof data.fatherMobile === 'string' ? data.fatherMobile.replace(/\D/g, '') : '';
+    const motherMobileCountryCode = typeof data.motherMobileCountryCode === 'string' && data.motherMobileCountryCode.trim()
+      ? data.motherMobileCountryCode.trim()
+      : '+91';
+    const motherMobile = isGuardian
+      ? ''
+      : (typeof data.motherMobile === 'string' ? data.motherMobile.replace(/\D/g, '') : '');
+    const pgContactCountryCode = typeof data.pgContactCountryCode === 'string' && data.pgContactCountryCode.trim()
+      ? data.pgContactCountryCode.trim()
+      : '+91';
+    const pgContactNumber = typeof data.pgContactNumber === 'string' ? data.pgContactNumber.replace(/\D/g, '') : '';
     const rawPassword = data.password || usn; // Defaults to USN as initial password
 
     if (!usn || !email || !data.fullName) {
       return res.status(400).json({ message: 'USN, Email, and Student Name are required.' });
+    }
+    if (!/^\d{12}$/.test(aadhaarNumber)) {
+      return res.status(400).json({ message: 'Aadhaar Card number must be strictly 12 digits.' });
+    }
+    if (!mobile) {
+      return res.status(400).json({ message: 'Student mobile number is required.' });
+    }
+    const mobileError = phoneValidationError(mobile, mobileCountryCode);
+    if (mobileError) {
+      return res.status(400).json({ message: mobileError });
+    }
+    const fatherMobileError = phoneValidationError(fatherMobile, fatherMobileCountryCode);
+    if (fatherMobileError) {
+      return res.status(400).json({ message: fatherMobileError });
+    }
+    const motherMobileError = phoneValidationError(motherMobile, motherMobileCountryCode);
+    if (motherMobileError) {
+      return res.status(400).json({ message: motherMobileError });
+    }
+    const pgContactError = phoneValidationError(pgContactNumber, pgContactCountryCode);
+    if (pgContactError) {
+      return res.status(400).json({ message: pgContactError });
     }
     if (abcId && !/^\d{12}$/.test(abcId)) {
       return res.status(400).json({ message: 'ABC ID must be exactly 12 digits when provided.' });
@@ -49,6 +104,26 @@ exports.registerStudent = async (req, res) => {
 
     if (existingUsers.length > 0) {
       return res.status(409).json({ message: 'A student with this USN or Email is already registered.' });
+    }
+
+    // Check if Student Mobile Number is already registered
+    const [existingMobile] = await db.query(
+      `SELECT user_id FROM student_profiles
+       WHERE TRIM(mobile) = ? AND COALESCE(NULLIF(TRIM(mobile_country_code), ''), '+91') = ?
+       LIMIT 1`,
+      [mobile, mobileCountryCode]
+    );
+    if (existingMobile.length > 0) {
+      return res.status(409).json({ message: 'This student mobile number is already registered.' });
+    }
+
+    // Check if Aadhaar Number is already registered
+    const [existingAadhaar] = await db.query(
+      'SELECT user_id FROM student_profiles WHERE TRIM(aadhaar_number) = ? LIMIT 1',
+      [aadhaarNumber]
+    );
+    if (existingAadhaar.length > 0) {
+      return res.status(409).json({ message: 'This Aadhaar number is already registered.' });
     }
 
     if (abcId) {
@@ -96,8 +171,8 @@ exports.registerStudent = async (req, res) => {
         usn,
         data.fullName,
         email,
-        data.mobileCountryCode || '+91',
-        data.mobile || '',
+        mobileCountryCode,
+        mobile,
         data.branch || '',
         data.section || 'Section A',
         data.currentSemester || 'Semester 1',
@@ -111,7 +186,7 @@ exports.registerStudent = async (req, res) => {
         data.religion || '',
         data.caste || '',
         data.category || '',
-        data.aadhaarNumber || '',
+        aadhaarNumber,
         data.placeOfStay || '',
         data.studentSsid || '',
         parseFloat(data.sslcPercentage) || null,
@@ -127,17 +202,17 @@ exports.registerStudent = async (req, res) => {
         data.state || 'Karnataka',
         data.pincode || '',
         data.pgOwnerName || '',
-        data.pgContactCountryCode || '+91',
-        data.pgContactNumber || '',
+        pgContactCountryCode,
+        pgContactNumber,
         data.pgAddress || '',
         data.fatherName || '',
         data.fatherOccupation || '',
-        data.fatherMobileCountryCode || '+91',
-        data.fatherMobile || '',
+        fatherMobileCountryCode,
+        fatherMobile,
         isGuardian ? '' : data.motherName || '',
         isGuardian ? '' : data.motherOccupation || '',
-        isGuardian ? '+91' : data.motherMobileCountryCode || '+91',
-        isGuardian ? '' : data.motherMobile || '',
+        isGuardian ? '+91' : motherMobileCountryCode,
+        motherMobile,
         data.declarationAccepted !== false,
         photoPublicId,
         signaturePublicId,
@@ -176,11 +251,16 @@ exports.registerStudent = async (req, res) => {
       return res.status(error.status).json({ message: error.message });
     }
     console.error('Registration error:', error);
-    if (
-      error.code === 'ER_DUP_ENTRY' &&
-      error.message.includes('unique_student_abc_id')
-    ) {
-      return res.status(409).json({ message: 'This ABC ID is already registered.' });
+    if (error.code === 'ER_DUP_ENTRY') {
+      if (error.message.includes('unique_student_abc_id')) {
+        return res.status(409).json({ message: 'This ABC ID is already registered.' });
+      }
+      if (error.message.includes('unique_student_mobile')) {
+        return res.status(409).json({ message: 'This student mobile number is already registered.' });
+      }
+      if (error.message.includes('unique_student_aadhaar')) {
+        return res.status(409).json({ message: 'This Aadhaar number is already registered.' });
+      }
     }
     res.status(500).json({ message: 'Internal server error during registration.', error: error.message });
   } finally {
