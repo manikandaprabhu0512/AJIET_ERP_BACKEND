@@ -44,8 +44,6 @@ router.get('/faculty-practical-batches', verifyToken, academicController.getFacu
 router.get('/faculty-attendance-report', verifyToken, academicController.getFacultyAttendanceReport);
 router.post('/faculty-attendance', verifyToken, academicController.submitFacultyAttendance);
 router.post('/faculty-ia-marks', verifyToken, academicController.submitFacultyIaMarks);
-router.get('/faculty-lesson-plan', verifyToken, academicController.getFacultyLessonPlan);
-router.post('/faculty-lesson-plan', verifyToken, academicController.submitFacultyLessonPlan);
 
 // Faculty Achievements & Professional Portfolio (All 7 dynamic pill tabs)
 router.get('/faculty-achievements', facultyAchievementsController.getFacultyAchievements);
