@@ -16,7 +16,7 @@ exports.generate = async (req, res) => {
     if (!subject) return res.status(403).json({ message: 'This subject and class are not allotted to you.' });
     if (String(subject.subject_category).toUpperCase() === 'LAB') return res.status(400).json({ message: 'AI generation currently supports theory only.' });
     await require('../services/lessonPlanApprovalService').assertEditable(String(req.user.username || '').trim().toUpperCase(), { ...subject, session_type: 'Theory' });
-    await require('../services/cisWorkflow').getCisWorkflow().saveSource(String(req.user.username || '').trim().toUpperCase(), allocationId, req.file);
+    await require('../services/cisWorkflow').getCisWorkflow().saveSource(String(req.user.username || '').trim().toUpperCase(), allocationId, req.file, { deferExtraction: true });
     const plan = await generateTheoryPlan({ file: req.file, totalHours, subjectName: subject.subject_name });
     return res.json(plan);
   } catch (error) {

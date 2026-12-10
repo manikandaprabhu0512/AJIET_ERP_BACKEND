@@ -182,7 +182,14 @@ function buildCisDocx(subject, data) {
   if (subject.subject_category === "IPCC" && data.experiments.length)
     moduleRows.push([
       6,
-      data.experiments.map((v, i) => i + 1 + ". " + v).join("\n"),
+      data.experiments
+        .flatMap((v, i) => [
+          ...(data.labGroups || [])
+            .filter((g) => g.beforeExperiment === i + 1)
+            .map((g) => g.heading),
+          i + 1 + ". " + v,
+        ])
+        .join("\n"),
       "",
       "",
     ]);
