@@ -1,6 +1,6 @@
 const cloudinary = require("cloudinary").v2;
-const { randomUUID } = require("node:crypto");
-const { extractCisFile } = require("./cisExtraction");
+const { randomUUID, createHash } = require("node:crypto");
+const { extractCisFile, VERSION } = require("./cisExtraction");
 const { buildCisDocx, validateDocx } = require("./cisDocx");
 const validId = (id) => {
   if (!Number.isSafeInteger(Number(id)) || Number(id) < 1)
@@ -8,8 +8,46 @@ const validId = (id) => {
 };
 const fail = (m, s = 400) => Object.assign(Error(m), { status: s });
 const parse = (v) => (typeof v === "string" ? JSON.parse(v) : v);
-function createCisWorkflow(db, storage) {
+function createCisWorkflow(db, storage, { extractFile = extractCisFile, env = process.env } = {}) {
+  const allowsMismatchedSyllabus = () => env.NODE_ENV === 'development';
+  const mismatched = (content, subject) => Boolean(content?.subjectCode && content.subjectCode.toUpperCase() !== subject.subject_code.toUpperCase());
   let ready;
+  const extracting = new Map();
+  async function extract(file) {
+    const key = createHash("sha256").update(file.buffer).digest("hex");
+    if (!extracting.has(key))
+      extracting.set(
+        key,
+        extractFile(file).finally(() => extracting.delete(key)),
+      );
+    return extracting.get(key);
+  }
+  async function readSource(source) {
+    if (storage?.read) return storage.read(parse(source.asset_json));
+    configure();
+    const url = cloudinary.utils.private_download_url(
+      parse(source.asset_json).publicId,
+      "",
+      {
+        resource_type: "raw",
+        type: "authenticated",
+        expires_at: Math.floor(Date.now() / 1000) + 300,
+      },
+    );
+    const response = await fetch(url, { signal: AbortSignal.timeout(30000) });
+    if (
+      !response.ok ||
+      Number(response.headers.get("content-length")) > 5 * 1024 * 1024
+    )
+      throw fail(
+        "Unable to retrieve the saved syllabus. Please attach it again.",
+        502,
+      );
+    const buffer = Buffer.from(await response.arrayBuffer());
+    if (buffer.length > 5 * 1024 * 1024)
+      throw fail("The saved syllabus exceeds 5 MB.");
+    return buffer;
+  }
   function ensure() {
     return (ready ||= db
       .query(
@@ -129,10 +167,33 @@ function createCisWorkflow(db, storage) {
   return {
     ensure,
     subject,
-    async saveSource(faculty, id, file) {
+    async saveSource(faculty, id, file, { deferExtraction = false } = {}) {
       await ensure();
       await subject(faculty, id);
-      const data = await extractCisFile(file);
+      const sourceHash = createHash("sha256").update(file.buffer).digest("hex");
+      const [[previous]] = await db.query(
+        "SELECT content_json FROM cis_sources WHERE allocation_id=?",
+        [id],
+      );
+      const cached = previous ? parse(previous.content_json) : null;
+      if (
+        cached?.sourceHash === sourceHash &&
+        cached.extractionVersion === VERSION
+      )
+        return {
+          modules: cached.modules.length,
+          outcomes: cached.outcomes.length,
+          experiments: cached.experiments.length,
+        };
+      const data = deferExtraction
+        ? {
+            sourceHash,
+            modules: [],
+            outcomes: [],
+            experiments: [],
+            extractionVersion: "pending",
+          }
+        : await extract(file);
       const asset = await upload(file, "syllabi/" + id);
       try {
         await db.query(
@@ -168,6 +229,10 @@ function createCisWorkflow(db, storage) {
         source: source
           ? {
               fileName: source.original_name,
+              mismatchWarning: mismatched(content, s)
+                ? `Syllabus code ${content.subjectCode} differs from selected subject ${s.subject_code}. ${allowsMismatchedSyllabus() ? 'Development preview: download is allowed for testing.' : 'Attach the correct syllabus before downloading.'}`
+                : '',
+              needsExtraction: content.extractionVersion !== VERSION,
               updatedAt: source.updated_at,
               modules: content.modules.length,
               outcomes: content.outcomes.length,
@@ -181,11 +246,41 @@ function createCisWorkflow(db, storage) {
       await ensure();
       const s = await subject(faculty, id);
       const [[source]] = await db.query(
-        "SELECT content_json FROM cis_sources WHERE allocation_id=?",
+        "SELECT content_json,asset_json,original_name FROM cis_sources WHERE allocation_id=?",
         [id],
       );
       if (!source) throw fail("Attach the subject syllabus first.", 409);
-      const data = parse(source.content_json);
+      let data = parse(source.content_json);
+      if (data.extractionVersion !== VERSION) {
+        data = await extract({
+          originalname: source.original_name,
+          buffer: await readSource(source),
+        });
+        const [updated] = await db.query(
+          "UPDATE cis_sources SET content_json=? WHERE allocation_id=? AND asset_json=?",
+          [
+            JSON.stringify(data),
+            id,
+            typeof source.asset_json === "string"
+              ? source.asset_json
+              : JSON.stringify(source.asset_json),
+          ],
+        );
+        if (!updated.affectedRows)
+          throw fail(
+            "The syllabus changed during extraction. Download again.",
+            409,
+          );
+      }
+      if (mismatched(data, s) && !allowsMismatchedSyllabus())
+        throw fail(
+          "Syllabus subject code " +
+            data.subjectCode +
+            " does not match the selected subject " +
+            s.subject_code +
+            ". Attach the correct syllabus before downloading.",
+          409,
+        );
       s.degree = ["MBA", "MCA"].includes(s.dept_code)
         ? "P.G."
         : data.degree || "";

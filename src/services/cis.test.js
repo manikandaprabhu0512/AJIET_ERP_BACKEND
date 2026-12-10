@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const Zip = require("pizzip");
 const { DOMParser } = require("@xmldom/xmldom");
-const { extractCis } = require("./cisExtraction");
+
 const { buildCisDocx, validateDocx } = require("./cisDocx");
 const { createCisWorkflow } = require("./cisWorkflow");
 
@@ -64,27 +64,8 @@ const W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const children = (node, name) =>
   Array.from(node.childNodes).filter((n) => n.localName === name);
 
-test("extracts original module boundaries, outcomes, numbered references and experiments", () => {
-  const data = extractCis(syllabus);
-  assert.equal(data.modules.length, 5);
-  assert.match(data.modules[0].details, /ARP/);
-  assert.doesNotMatch(data.modules[1].details, /ARP/);
-  assert.doesNotMatch(data.modules[0].details, /Chalk|Teaching/);
-  assert.deepEqual(data.outcomes, [
-    "Understand networking.",
-    "Identify protocols.",
-    "Distinguish basic configurations and standards.",
-    "Analyze applications.",
-  ]);
-  assert.equal(data.experiments.length, 2);
-  assert.equal(data.references.length, 2);
-  assert.match(data.references[0], /^A.S Author/);
-  assert.equal(data.textbooks.length, 1);
-  assert.throws(() => extractCis("Module-1\nIncomplete"), { status: 422 });
-});
-
 test("generated DOCX has variable CO rows, blank manual cells, module six and six unchecked Word controls", () => {
-  const data = extractCis(syllabus),
+  const data = fixtureContent(),
     result = buildCisDocx(subject, data),
     zip = validateDocx(result);
   const xml = zip.file("word/document.xml").asText();
@@ -154,7 +135,7 @@ test("rejects renamed, oversized, macro and embedded-object documents", () => {
   assert.throws(() => validateDocx(Buffer.alloc(5 * 1024 * 1024 + 1)), {
     status: 400,
   });
-  const zip = new Zip(buildCisDocx(subject, extractCis(syllabus)));
+  const zip = new Zip(buildCisDocx(subject, fixtureContent()));
   zip.file("word/vbaProject.bin", "macro");
   assert.throws(() => validateDocx(zip.generate({ type: "nodebuffer" })), {
     status: 400,
@@ -299,7 +280,7 @@ function fixture() {
   const service = createCisWorkflow(db, storage);
   const file = {
     originalname: "completed.docx",
-    buffer: buildCisDocx(subject, extractCis(syllabus)),
+    buffer: buildCisDocx(subject, fixtureContent()),
   };
   return { service, file, rows, notices, uploads, removed, db, sources };
 }
@@ -388,4 +369,112 @@ test("failed database connection cleans up only the just-uploaded CIS asset", as
   await assert.rejects(f.service.submit("EC0001", 1, f.file), /offline/);
   assert.deepEqual(f.removed, [f.uploads[0]]);
   assert.equal(f.rows.length, 0);
+});
+
+function fixtureContent() {
+  return {
+    modules: [
+      {
+        number: 1,
+        details:
+          "Module-1 Introduction to networks. Link Layer addressing: Types of addresses, ARP.",
+      },
+      ...[
+        "Framing, Flow and Error Control.",
+        "Routing and switching.",
+        "Transport protocols.",
+        "Application protocols.",
+      ].map((details, i) => ({ number: i + 2, details })),
+    ],
+    outcomes: [
+      "Understand networking.",
+      "Identify protocols.",
+      "Distinguish basic configurations and standards.",
+      "Analyze applications.",
+    ],
+    experiments: ["Implement a network.", "Implement routing."],
+    textbooks: ["Networking textbook, Author, 2025."],
+    references: [
+      "A.S Author, Networks, 4th Edition.",
+      "Another reference book.",
+    ],
+    urls: [],
+  };
+}
+
+test("legacy cache upgrades once, repeated downloads reuse it, and failures preserve the previous cache", async () => {
+  const { VERSION } = require("./cisExtraction");
+  let calls = 0,
+    failExtraction = false;
+  let content = { ...fixtureContent() },
+    asset = '{"publicId":"test"}';
+  const db = {
+    query: async (sql, values = []) => {
+      if (sql.startsWith("CREATE")) return [[]];
+      if (sql.includes("FROM curriculum_subject_allotments"))
+        return [[subject]];
+      if (sql.startsWith("SELECT content_json"))
+        return [
+          [
+            {
+              content_json: JSON.stringify(content),
+              asset_json: asset,
+              original_name: "source.pdf",
+            },
+          ],
+        ];
+      if (sql.startsWith("UPDATE cis_sources")) {
+        content = JSON.parse(values[0]);
+        return [{ affectedRows: 1 }];
+      }
+      throw Error(sql);
+    },
+  };
+  const service = createCisWorkflow(
+    db,
+    { read: async () => Buffer.from("syllabus") },
+    {
+      extractFile: async () => {
+        calls++;
+        if (failExtraction)
+          throw Object.assign(Error("quota"), { status: 429 });
+        return {
+          ...fixtureContent(),
+          extractionVersion: VERSION,
+          sourceHash: "hash",
+          subjectCode: subject.subject_code,
+        };
+      },
+    },
+  );
+  await service.template("EC0001", 1);
+  await service.template("EC0001", 1);
+  assert.equal(calls, 1);
+  assert.equal(content.extractionVersion, VERSION);
+  content = { ...fixtureContent() };
+  failExtraction = true;
+  const before = JSON.stringify(content);
+  await assert.rejects(service.template("EC0001", 1), { status: 429 });
+  assert.equal(JSON.stringify(content), before);
+});
+
+test('mismatched syllabus downloads only in explicit backend development mode', async () => {
+  const { VERSION } = require('./cisExtraction');
+  const content = { ...fixtureContent(), extractionVersion: VERSION, subjectCode: 'BEC714D' };
+  const db = { query: async sql => {
+    if (sql.startsWith('CREATE')) return [[]];
+    if (sql.includes('FROM curriculum_subject_allotments')) return [[subject]];
+    if (sql.includes('FROM cis_sources')) return [[{content_json: JSON.stringify(content), original_name: 'radar.pdf'}]];
+    if (sql.includes('FROM cis_submissions')) return [[]];
+    throw Error(sql);
+  }};
+  for (const mode of ['production', 'test', undefined]) {
+    const service = createCisWorkflow(db, null, {env: {NODE_ENV: mode}});
+    await assert.rejects(service.template('EC0001', 1), {status: 409});
+  }
+  const development = createCisWorkflow(db, null, {env: {NODE_ENV: 'development'}});
+  const result = await development.template('EC0001', 1);
+  assert.ok(Buffer.isBuffer(result.buffer));
+  assert.equal(result.fileName, subject.subject_code + '_CIS.docx');
+  assert.match((await development.state('EC0001', 1)).source.mismatchWarning, /Development preview/);
 });

@@ -85,14 +85,13 @@ for (const action of [
         return res.json({ success: true });
       }
     } catch (error) {
+      if (error.retryAfter) res.set("Retry-After", String(error.retryAfter));
       if (!error.status)
         console.error("CIS operation failed:", error.code || error.name);
-      return res
-        .status(error.status || 500)
-        .json({
-          message: error.status
-            ? error.message
-            : "Unable to complete the CIS request. Please try again.",
-        });
+      return res.status(error.status || 500).json({
+        message: error.status
+          ? error.message
+          : "Unable to complete the CIS request. Please try again.",
+      });
     }
   };
