@@ -30,13 +30,18 @@ function fixture(old = null) {
       Object.assign(rows.find(row => row.id === args[1]), { plan_json: args[0], status: 'Submitted', revision: rows.find(row => row.id === args[1]).revision + 1, remarks: '', reviewed_by: null, reviewed_at: null, submitted_at: new Date() });
       return [[]];
     }
+    if (sql.startsWith('UPDATE lesson_plan_approvals SET status = ?, revision = 1')) {
+      const row = rows.find(row => row.plan_key === args[4]);
+      if (row?.status === 'Draft' && row.revision === 0 && !row.plan_json) Object.assign(row, { status: args[0], revision: 1, plan_json: args[1], submitted_at: args[2], dept_code: args[3] });
+      return [[]];
+    }
     if (sql.startsWith('UPDATE lesson_plan_approvals SET status')) { Object.assign(rows.find(row => row.id === args[3]), { status: args[0], remarks: args[1], reviewed_by: args[2], reviewed_at: new Date() }); return [[]]; }
     if (sql.startsWith('SELECT a.id AS approvalId')) return [rows.filter(row => row.dept_code === args[0] && row.status !== 'Draft')];
     throw Error(`Unhandled SQL: ${sql}`);
   };
   const db = { query, getConnection: async () => ({ query, beginTransaction: async () => {}, commit: async () => {}, rollback: async () => {}, release() {} }) };
   const service = createLessonPlanApprovals(db, { load: async () => old, ensure: async () => {} });
-  return { service, rows, calls };
+  return { service, rows, calls, setLegacyPlan(value) { old = value; } };
 }
 
 test('submission enters pending review and cannot forge approval or resubmit while pending', async () => {
@@ -132,4 +137,21 @@ test('decision notifications retain subject and remarks, remain private and supp
   assert.equal(inbox.notifications[0].decision, 'Approved');
   await assert.rejects(service.review('HODECE', first.approvalId, { decision: 'Approved', revision: 2, remarks: 'Duplicate click' }), error => error.status === 409);
   assert.equal((await service.notifications('EC0001')).notifications.length, 2);
+});
+
+test('a legacy submission saved after a Draft placeholder becomes visible to the HOD', async () => {
+  const f = fixture();
+  assert.equal(await f.service.load('EC0001', criteria), null);
+  assert.equal(f.rows[0].status, 'Draft');
+  f.setLegacyPlan({ ...input, hodStatus: 'Submitted', submittedAt: new Date().toISOString() });
+  const recovered = await f.service.load('EC0001', criteria);
+  assert.equal(recovered.hodStatus, 'Submitted');
+  assert.equal(recovered.revision, 1);
+  assert.deepEqual(recovered.entries, input.entries);
+  assert.equal((await f.service.list('HODECE')).length, 1);
+  await f.service.review('HODECE', recovered.approvalId, { decision: 'Approved', revision: 1, remarks: 'Recovered submission reviewed.' });
+  f.setLegacyPlan({ ...input, hodStatus: 'Submitted', entries: [{ hourNo: 1, plannedTopic: 'Stale legacy plan' }] });
+  const approved = await f.service.load('EC0001', criteria);
+  assert.equal(approved.hodStatus, 'Approved');
+  assert.deepEqual(approved.entries, input.entries);
 });

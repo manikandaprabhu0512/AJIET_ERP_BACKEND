@@ -1,5 +1,8 @@
 const db = require("../config/db");
-const { attendanceClock, attendanceWindowError } = require('../services/attendanceWindow');
+const {
+  attendanceClock,
+  attendanceWindowError,
+} = require("../services/attendanceWindow");
 const ensureFacultyIaExternalColumn = require("../models/ensureFacultyIaExternalColumn");
 const subjectCategories = [
   "PCC",
@@ -9,7 +12,10 @@ const subjectCategories = [
   "Non-Credit",
 ];
 const studentPageSizes = [10, 25, 50, 100];
-const { getStudentBranchValues, getFacultyDepartmentFilter } = require("../services/departmentScope");
+const {
+  getStudentBranchValues,
+  getFacultyDepartmentFilter,
+} = require("../services/departmentScope");
 
 let facultyAssessmentTablesPromise;
 const ensureFacultyAssessmentTables = async () => {
@@ -107,7 +113,9 @@ const ensureFacultyAssessmentTables = async () => {
           [column],
         );
         if (existing.length === 0) {
-          await db.query(`ALTER TABLE faculty_ia_marks ADD COLUMN ${column} ${definition}`);
+          await db.query(
+            `ALTER TABLE faculty_ia_marks ADD COLUMN ${column} ${definition}`,
+          );
         }
       }
     })().catch((error) => {
@@ -197,9 +205,11 @@ const getFacultyAssessments = async (usn, semester = null) => {
   if (assessments.length === 0) return assessments;
 
   const normalizeSubjectCode = (code) => code.trim().toUpperCase();
-  const subjectCodes = [...new Set(
-    assessments.map(({ subjectCode }) => normalizeSubjectCode(subjectCode)),
-  )];
+  const subjectCodes = [
+    ...new Set(
+      assessments.map(({ subjectCode }) => normalizeSubjectCode(subjectCode)),
+    ),
+  ];
   const [subjectCredits] = await db.query(
     `SELECT subject_code, semester, credits, 0 AS catalog_priority
      FROM subjects WHERE subject_code IN (?)
@@ -219,9 +229,10 @@ const getFacultyAssessments = async (usn, semester = null) => {
     ]),
   );
   for (const assessment of assessments) {
-    assessment.credits = creditsBySubject.get(
-      creditKey(assessment.subjectCode, assessment.semester),
-    ) ?? null;
+    assessment.credits =
+      creditsBySubject.get(
+        creditKey(assessment.subjectCode, assessment.semester),
+      ) ?? null;
   }
 
   return assessments.sort(
@@ -397,46 +408,62 @@ exports.getFaculties = async (req, res) => {
 
 exports.getHodStudents = async (req, res) => {
   try {
-    if (req.user?.role !== 'hod') {
-      return res.status(403).json({ message: 'HOD access is required.' });
+    if (req.user?.role !== "hod") {
+      return res.status(403).json({ message: "HOD access is required." });
     }
 
-    const hodId = String(req.user.id || '').trim().toUpperCase();
+    const hodId = String(req.user.id || "")
+      .trim()
+      .toUpperCase();
     const [[hod]] = await db.query(
       `SELECT f.dept_code, d.dept_name
        FROM faculty f
        JOIN departments d ON d.dept_code = f.dept_code
        WHERE UPPER(f.faculty_id) = ? AND f.is_hod = TRUE
        LIMIT 1`,
-      [hodId]
+      [hodId],
     );
     if (!hod) {
-      return res.status(403).json({ message: 'The signed-in HOD department could not be verified.' });
+      return res
+        .status(403)
+        .json({
+          message: "The signed-in HOD department could not be verified.",
+        });
     }
 
-    const enrolledYear = String(req.query.enrolledYear || '').trim();
+    const enrolledYear = String(req.query.enrolledYear || "").trim();
     if (enrolledYear && !/^\d{4}$/.test(enrolledYear)) {
-      return res.status(400).json({ message: 'Enrolled year must be a four-digit year.' });
+      return res
+        .status(400)
+        .json({ message: "Enrolled year must be a four-digit year." });
     }
 
     const requestedPage = Number(req.query.page || 1);
     const pageSize = Number(req.query.perPage || 10);
     if (!Number.isInteger(requestedPage) || requestedPage < 1) {
-      return res.status(400).json({ message: 'Page must be a positive integer.' });
+      return res
+        .status(400)
+        .json({ message: "Page must be a positive integer." });
     }
     if (!studentPageSizes.includes(pageSize)) {
-      return res.status(400).json({ message: 'Page size must be 10, 25, 50, or 100.' });
+      return res
+        .status(400)
+        .json({ message: "Page size must be 10, 25, 50, or 100." });
     }
 
-    const semester = String(req.query.semester || '').trim();
-    const section = String(req.query.section || '').trim();
-    const usnSearch = String(req.query.usn || '').trim().toUpperCase();
+    const semester = String(req.query.semester || "").trim();
+    const section = String(req.query.section || "").trim();
+    const usnSearch = String(req.query.usn || "")
+      .trim()
+      .toUpperCase();
     if (semester.length > 30 || section.length > 30 || usnSearch.length > 20) {
-      return res.status(400).json({ message: 'A student list filter exceeds its allowed length.' });
+      return res
+        .status(400)
+        .json({ message: "A student list filter exceeds its allowed length." });
     }
 
     const branchValues = getStudentBranchValues(hod.dept_code, hod.dept_name);
-    const branchFilter = `UPPER(TRIM(sp.branch)) IN (${branchValues.map(() => '?').join(', ')})`;
+    const branchFilter = `UPPER(TRIM(sp.branch)) IN (${branchValues.map(() => "?").join(", ")})`;
     const [yearRows] = await db.query(
       `SELECT DISTINCT sp.enrolled_year
        FROM student_profiles sp
@@ -444,7 +471,7 @@ exports.getHodStudents = async (req, res) => {
          AND sp.enrolled_year IS NOT NULL
          AND TRIM(sp.enrolled_year) <> ''
        ORDER BY CAST(sp.enrolled_year AS UNSIGNED) DESC`,
-      branchValues
+      branchValues,
     );
 
     let students = [];
@@ -458,34 +485,38 @@ exports.getHodStudents = async (req, res) => {
         `SELECT DISTINCT sp.current_semester, sp.section
          FROM student_profiles sp
          WHERE ${branchFilter} AND sp.enrolled_year = ?`,
-        cohortParams
+        cohortParams,
       );
-      semesters = [...new Set(cohortRows.map((row) => row.current_semester).filter(Boolean))]
-        .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-      sections = [...new Set(cohortRows.map((row) => row.section).filter(Boolean))]
-        .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+      semesters = [
+        ...new Set(
+          cohortRows.map((row) => row.current_semester).filter(Boolean),
+        ),
+      ].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+      sections = [
+        ...new Set(cohortRows.map((row) => row.section).filter(Boolean)),
+      ].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
 
-      const studentConditions = [`${branchFilter}`, 'sp.enrolled_year = ?'];
+      const studentConditions = [`${branchFilter}`, "sp.enrolled_year = ?"];
       const studentParams = [...cohortParams];
       if (semester) {
-        studentConditions.push('sp.current_semester = ?');
+        studentConditions.push("sp.current_semester = ?");
         studentParams.push(semester);
       }
       if (section) {
-        studentConditions.push('sp.section = ?');
+        studentConditions.push("sp.section = ?");
         studentParams.push(section);
       }
       if (usnSearch) {
-        studentConditions.push('UPPER(sp.usn) LIKE ?');
+        studentConditions.push("UPPER(sp.usn) LIKE ?");
         studentParams.push(`%${usnSearch}%`);
       }
-      const studentWhere = studentConditions.join(' AND ');
+      const studentWhere = studentConditions.join(" AND ");
 
       const [[countRow]] = await db.query(
         `SELECT COUNT(*) AS total
          FROM student_profiles sp
          WHERE ${studentWhere}`,
-        studentParams
+        studentParams,
       );
       total = countRow.total;
       totalPages = Math.ceil(total / pageSize);
@@ -510,7 +541,7 @@ exports.getHodStudents = async (req, res) => {
          WHERE ${studentWhere}
          ORDER BY sp.usn ASC
          LIMIT ? OFFSET ?`,
-        [...studentParams, pageSize, offset]
+        [...studentParams, pageSize, offset],
       );
       students = studentRows;
 
@@ -534,8 +565,13 @@ exports.getHodStudents = async (req, res) => {
       pagination: { page: 1, perPage: pageSize, total, totalPages },
     });
   } catch (err) {
-    console.error('Error fetching HOD student list:', err);
-    res.status(500).json({ message: 'Failed to fetch department students.', error: err.message });
+    console.error("Error fetching HOD student list:", err);
+    res
+      .status(500)
+      .json({
+        message: "Failed to fetch department students.",
+        error: err.message,
+      });
   }
 };
 
@@ -545,7 +581,9 @@ exports.getHodAttendance = async (req, res) => {
       return res.status(403).json({ message: "HOD access is required." });
     }
 
-    const hodId = String(req.user.id || "").trim().toUpperCase();
+    const hodId = String(req.user.id || "")
+      .trim()
+      .toUpperCase();
     const [[hod]] = await db.query(
       `SELECT f.dept_code, d.dept_name
        FROM faculty f
@@ -555,7 +593,11 @@ exports.getHodAttendance = async (req, res) => {
       [hodId],
     );
     if (!hod) {
-      return res.status(403).json({ message: "The signed-in HOD department could not be verified." });
+      return res
+        .status(403)
+        .json({
+          message: "The signed-in HOD department could not be verified.",
+        });
     }
 
     const academicYear = String(req.query.academicYear ?? "").trim();
@@ -575,15 +617,26 @@ exports.getHodAttendance = async (req, res) => {
         [branchValues],
       );
       return res.json({
-        classes: classes.filter((entry) =>
-          isValidAcademicYear(entry.academicYear) && entry.semester >= 1 && entry.semester <= 8,
+        classes: classes.filter(
+          (entry) =>
+            isValidAcademicYear(entry.academicYear) &&
+            entry.semester >= 1 &&
+            entry.semester <= 8,
         ),
       });
     }
 
-    if (!isValidAcademicYear(academicYear) || !/^[1-8]$/.test(semesterInput) ||
-        !section || section.length > 30) {
-      return res.status(400).json({ message: "Select a valid academic year, semester, and section." });
+    if (
+      !isValidAcademicYear(academicYear) ||
+      !/^[1-8]$/.test(semesterInput) ||
+      !section ||
+      section.length > 30
+    ) {
+      return res
+        .status(400)
+        .json({
+          message: "Select a valid academic year, semester, and section.",
+        });
     }
 
     const semester = Number(semesterInput);
@@ -612,14 +665,18 @@ exports.getHodAttendance = async (req, res) => {
            AND subject_code IN (?) AND usn IN (?)
          GROUP BY UPPER(usn), UPPER(subject_code)`,
         [
-          academicYear, semester, section,
+          academicYear,
+          semester,
+          section,
           subjects.map(({ code }) => code),
           roster.map(({ usn }) => usn),
         ],
       );
       for (const { usn, code, recorded, present } of attendance) {
         if (!attendanceByUsn.has(usn)) attendanceByUsn.set(usn, new Map());
-        attendanceByUsn.get(usn).set(code, (Number(present) / Number(recorded)) * 100);
+        attendanceByUsn
+          .get(usn)
+          .set(code, (Number(present) / Number(recorded)) * 100);
       }
     }
 
@@ -628,12 +685,16 @@ exports.getHodAttendance = async (req, res) => {
       students: roster.map(({ usn, student_name }) => ({
         usn,
         name: student_name,
-        percentages: subjects.map(({ code }) => attendanceByUsn.get(usn)?.get(code) ?? 0),
+        percentages: subjects.map(
+          ({ code }) => attendanceByUsn.get(usn)?.get(code) ?? 0,
+        ),
       })),
     });
   } catch (error) {
     console.error("Error fetching HOD class attendance:", error);
-    return res.status(500).json({ message: "Failed to fetch class attendance." });
+    return res
+      .status(500)
+      .json({ message: "Failed to fetch class attendance." });
   }
 };
 
@@ -779,7 +840,9 @@ exports.createCurriculumSubject = async (req, res) => {
       .toUpperCase();
     const schemeYear = String(req.body.schemeYear || "").trim();
     const semester = Number(req.body.semester);
-    const subjectCode = String(req.body.subjectCode || "").trim().toUpperCase();
+    const subjectCode = String(req.body.subjectCode || "")
+      .trim()
+      .toUpperCase();
     const subjectName = String(req.body.subjectName || "").trim();
     const subjectCategory = String(req.body.subjectCategory || "").trim();
     const teachingHours = normalizeLtpsTeachingHours(req.body.teachingHours);
@@ -822,7 +885,8 @@ exports.createCurriculumSubject = async (req, res) => {
 
     if (!/^[A-Z0-9][A-Z0-9._/-]{0,19}$/.test(subjectCode)) {
       return res.status(400).json({
-        message: "Enter a subject code up to 20 characters using letters, numbers, dots, hyphens, underscores, or slashes.",
+        message:
+          "Enter a subject code up to 20 characters using letters, numbers, dots, hyphens, underscores, or slashes.",
       });
     }
 
@@ -1420,7 +1484,9 @@ exports.getFacultySubjectRoster = async (req, res) => {
     }
 
     await ensureFacultyAssessmentTables();
-    const facultyId = String(req.user.username || "").trim().toUpperCase();
+    const facultyId = String(req.user.username || "")
+      .trim()
+      .toUpperCase();
     const subjectCode = (req.query.subject_code || "").trim().toUpperCase();
     const semester = Number.parseInt(req.query.semester, 10);
     const section = (req.query.section || "").trim();
@@ -1442,7 +1508,9 @@ exports.getFacultySubjectRoster = async (req, res) => {
     }
 
     if (attendanceDate > attendanceClock().date) {
-      return res.status(400).json({ message: 'Attendance cannot be fetched for a future date.' });
+      return res
+        .status(400)
+        .json({ message: "Attendance cannot be fetched for a future date." });
     }
 
     const allocation = await getFacultySubjectAllocation(
@@ -1566,7 +1634,9 @@ exports.getFacultyAttendanceReport = async (req, res) => {
     }
 
     await ensureFacultyAssessmentTables();
-    const facultyId = String(req.user.username || "").trim().toUpperCase();
+    const facultyId = String(req.user.username || "")
+      .trim()
+      .toUpperCase();
     const subjectCode = (req.query.subject_code || "").trim().toUpperCase();
     const semester = Number.parseInt(req.query.semester, 10);
     const section = (req.query.section || "").trim();
@@ -1689,7 +1759,9 @@ exports.submitFacultyAttendance = async (req, res) => {
     }
 
     await ensureFacultyAssessmentTables();
-    const facultyId = String(req.user.username || "").trim().toUpperCase();
+    const facultyId = String(req.user.username || "")
+      .trim()
+      .toUpperCase();
     const subjectCode = String(req.body.subjectCode || "")
       .trim()
       .toUpperCase();
@@ -1761,12 +1833,16 @@ exports.submitFacultyAttendance = async (req, res) => {
       section,
       academicYear,
     );
-    const eligibleUsns = new Set(eligibleStudents.map((student) => student.usn));
+    const eligibleUsns = new Set(
+      eligibleStudents.map((student) => student.usn),
+    );
     const attendance = submittedStudents.map((student) => ({
       usn: String(student.studentId || student.usn || "")
         .trim()
         .toUpperCase(),
-      status: String(student.status || "").trim().toUpperCase(),
+      status: String(student.status || "")
+        .trim()
+        .toUpperCase(),
     }));
     const submittedUsns = new Set();
     for (const student of attendance) {
@@ -1849,7 +1925,9 @@ exports.submitFacultyIaMarks = async (req, res) => {
     }
 
     await ensureFacultyAssessmentTables();
-    const facultyId = String(req.user.username || "").trim().toUpperCase();
+    const facultyId = String(req.user.username || "")
+      .trim()
+      .toUpperCase();
     const subjectCode = String(req.body.subjectCode || "")
       .trim()
       .toUpperCase();
@@ -1904,7 +1982,9 @@ exports.submitFacultyIaMarks = async (req, res) => {
       section,
       academicYear,
     );
-    const eligibleUsns = new Set(eligibleStudents.map((student) => student.usn));
+    const eligibleUsns = new Set(
+      eligibleStudents.map((student) => student.usn),
+    );
     const seenUsns = new Set();
     let hasAnyMark = false;
     const marks = [];
@@ -1915,8 +1995,7 @@ exports.submitFacultyIaMarks = async (req, res) => {
         .toUpperCase();
       if (!usn || !eligibleUsns.has(usn) || seenUsns.has(usn)) {
         return res.status(400).json({
-          message:
-            "Marks must contain unique USNs from the assigned class.",
+          message: "Marks must contain unique USNs from the assigned class.",
         });
       }
       seenUsns.add(usn);
@@ -1929,9 +2008,16 @@ exports.submitFacultyIaMarks = async (req, res) => {
           continue;
         }
         const value = Number(rawValue);
-        if (!Number.isFinite(value) || value < 0 || (maximum != null && value > maximum)) {
+        if (
+          !Number.isFinite(value) ||
+          value < 0 ||
+          (maximum != null && value > maximum)
+        ) {
           return res.status(400).json({
-            message: maximum == null ? `${inputField} must be zero or greater.` : `${inputField} must be between 0 and ${maximum}.`,
+            message:
+              maximum == null
+                ? `${inputField} must be zero or greater.`
+                : `${inputField} must be between 0 and ${maximum}.`,
           });
         }
         normalized[databaseField] = value;
@@ -1949,7 +2035,9 @@ exports.submitFacultyIaMarks = async (req, res) => {
     connection = await db.getConnection();
     await connection.beginTransaction();
     transactionStarted = true;
-    const snapshotUsns = marks.filter((record) => record.ia1 != null || record.ia2 != null).map((record) => record.usn);
+    const snapshotUsns = marks
+      .filter((record) => record.ia1 != null || record.ia2 != null)
+      .map((record) => record.usn);
     const attendanceSnapshots = new Map();
     if (snapshotUsns.length > 0) {
       const [attendanceRows] = await connection.query(
@@ -1977,11 +2065,13 @@ exports.submitFacultyIaMarks = async (req, res) => {
       record.ia2,
       record.task1,
       record.task2,
-      record.ia1 == null || record.ia2 == null ? null : (record.ia1 + record.ia2) / 2,
+      record.ia1 == null || record.ia2 == null
+        ? null
+        : (record.ia1 + record.ia2) / 2,
       record.external,
-      record.ia1 == null ? null : attendanceSnapshots.get(record.usn) ?? null,
+      record.ia1 == null ? null : (attendanceSnapshots.get(record.usn) ?? null),
       record.ia1 == null ? null : new Date(),
-      record.ia2 == null ? null : attendanceSnapshots.get(record.usn) ?? null,
+      record.ia2 == null ? null : (attendanceSnapshots.get(record.usn) ?? null),
       record.ia2 == null ? null : new Date(),
       source,
     ]);
@@ -2035,7 +2125,9 @@ exports.getHodStudentAssessmentReport = async (req, res) => {
       return res.status(403).json({ message: "HOD access is required." });
     }
 
-    const hodId = String(req.user.id || "").trim().toUpperCase();
+    const hodId = String(req.user.id || "")
+      .trim()
+      .toUpperCase();
     const [[hod]] = await db.query(
       `SELECT f.dept_code, d.dept_name
        FROM faculty f
@@ -2054,13 +2146,12 @@ exports.getHodStudentAssessmentReport = async (req, res) => {
       .trim()
       .toUpperCase();
     if (!usn || usn.length > 20) {
-      return res.status(400).json({ message: "A valid student USN is required." });
+      return res
+        .status(400)
+        .json({ message: "A valid student USN is required." });
     }
 
-    const branchValues = getStudentBranchValues(
-      hod.dept_code,
-      hod.dept_name,
-    );
+    const branchValues = getStudentBranchValues(hod.dept_code, hod.dept_name);
     const [[student]] = await db.query(
       `SELECT sp.usn
        FROM student_profiles sp
@@ -2105,7 +2196,9 @@ exports.getStudentGrades = async (req, res) => {
     }
     if (
       req.user?.role !== "student" ||
-      String(req.user.username || "").trim().toUpperCase() !== usn
+      String(req.user.username || "")
+        .trim()
+        .toUpperCase() !== usn
     ) {
       return res.status(403).json({
         message: "Students can only view their own academic records.",
@@ -2194,8 +2287,14 @@ exports.getStudentGrades = async (req, res) => {
   }
 };
 
-const { uploadActivityCertificate, withCertificateUrl } = require('../services/activityCertificates');
-const { RegistrationImageError, deleteRegistrationImages } = require('../services/registrationImages');
+const {
+  uploadActivityCertificate,
+  withCertificateUrl,
+} = require("../services/activityCertificates");
+const {
+  RegistrationImageError,
+  deleteRegistrationImages,
+} = require("../services/registrationImages");
 
 // 10. Get Extracurricular Activities for a student + eligible semester range (Option B)
 exports.getStudentActivities = async (req, res) => {
@@ -2228,7 +2327,7 @@ exports.getStudentActivities = async (req, res) => {
       [usn],
     );
 
-    res.set('Cache-Control', 'private, no-store');
+    res.set("Cache-Control", "private, no-store");
     res.json({
       usn,
       maxSemester: maxSem,
@@ -2282,7 +2381,11 @@ exports.addStudentActivity = async (req, res) => {
       [usn],
     );
     const maxAllowed = maxSemRow?.maxSemester || 1;
-    if (!Number.isInteger(Number(semester)) || Number(semester) < 1 || Number(semester) > maxAllowed) {
+    if (
+      !Number.isInteger(Number(semester)) ||
+      Number(semester) < 1 ||
+      Number(semester) > maxAllowed
+    ) {
       return res.status(400).json({
         message: `Invalid semester: You can only upload achievements up to your current enrolled semester (${maxAllowed}).`,
       });
@@ -2323,7 +2426,8 @@ exports.addStudentActivity = async (req, res) => {
     });
   } catch (err) {
     console.error("Error adding extracurricular activity:", err);
-    if (uploadedPublicId && !saved) await deleteRegistrationImages([uploadedPublicId]);
+    if (uploadedPublicId && !saved)
+      await deleteRegistrationImages([uploadedPublicId]);
     if (err instanceof RegistrationImageError) {
       return res.status(err.status).json({ message: err.message });
     }
@@ -2334,207 +2438,12 @@ exports.addStudentActivity = async (req, res) => {
   }
 };
 
-exports.getFacultyLessonPlan = async (req, res) => {
-  try {
-    if (req.user?.role !== "faculty") {
-      return res.status(403).json({ message: "Faculty access is required." });
-    }
-
-    await ensureFacultyAssessmentTables();
-    const facultyId = String(req.user.username || "").trim().toUpperCase();
-    const subjectCode = String(req.query.subject_code || "")
-      .trim()
-      .toUpperCase();
-    const semester = Number.parseInt(req.query.semester, 10);
-    const section = String(req.query.section || "").trim();
-    const academicYear = String(req.query.academic_year || "").trim();
-    const sessionType =
-      String(req.query.session_type || "Theory").trim().toUpperCase() === "LAB"
-        ? "Lab"
-        : "Theory";
-
-    if (
-      !facultyId ||
-      !subjectCode ||
-      !Number.isInteger(semester) ||
-      semester < 1 ||
-      semester > 8 ||
-      !section ||
-      !isValidAcademicYear(academicYear)
-    ) {
-      return res.status(400).json({
-        message: "Subject, semester, section, and academic year are required.",
-      });
-    }
-
-    const [rows] = await db.query(
-      `SELECT id, faculty_id, dept_code, academic_year, semester, section,
-              subject_code, subject_name, session_type, total_hours,
-              syllabus_file_name, entries_json, hod_status, submitted_at, updated_at
-       FROM faculty_lesson_plans
-       WHERE faculty_id = ? AND academic_year = ? AND semester = ?
-         AND section = ? AND subject_code = ? AND session_type = ?
-       LIMIT 1`,
-      [facultyId, academicYear, semester, section, subjectCode, sessionType],
-    );
-
-    if (rows.length === 0) {
-      return res.json({ lessonPlan: null });
-    }
-
-    const row = rows[0];
-    let entries = [];
-    try {
-      entries = JSON.parse(row.entries_json || "[]");
-    } catch {
-      entries = [];
-    }
-
-    return res.json({
-      lessonPlan: {
-        id: row.id,
-        sessionType: row.session_type,
-        totalHours: row.total_hours,
-        fileName: row.syllabus_file_name,
-        hodStatus: row.hod_status,
-        submittedAt: row.submitted_at,
-        updatedAt: row.updated_at,
-        entries,
-      },
-    });
-  } catch (err) {
-    console.error("Error fetching faculty lesson plan:", err);
-    return res.status(500).json({
-      message: "Failed to fetch lesson plan.",
-      error: err.message,
-    });
-  }
-};
-
-exports.submitFacultyLessonPlan = async (req, res) => {
-  try {
-    if (req.user?.role !== "faculty") {
-      return res.status(403).json({ message: "Faculty access is required." });
-    }
-
-    await ensureFacultyAssessmentTables();
-    const facultyId = String(req.user.username || "").trim().toUpperCase();
-    const subjectCode = String(req.body.subjectCode || "")
-      .trim()
-      .toUpperCase();
-    const academicYear = String(req.body.academicYear || "").trim();
-    const semester = Number(req.body.semester);
-    const section = String(req.body.section || "").trim();
-    const sessionType =
-      String(req.body.sessionType || "Theory").trim().toUpperCase() === "LAB"
-        ? "Lab"
-        : "Theory";
-    const fileName = String(req.body.fileName || "").trim().slice(0, 255);
-    const rawEntries = Array.isArray(req.body.entries) ? req.body.entries : [];
-
-    if (
-      !facultyId ||
-      !subjectCode ||
-      !isValidAcademicYear(academicYear) ||
-      !Number.isInteger(semester) ||
-      semester < 1 ||
-      semester > 8 ||
-      !section ||
-      rawEntries.length === 0
-    ) {
-      return res.status(400).json({
-        message:
-          "Subject, academic year, semester, section, and lesson plan entries are required.",
-      });
-    }
-
-    const allocation = await getFacultySubjectAllocation(
-      db,
-      facultyId,
-      subjectCode,
-      semester,
-      section,
-      academicYear,
-    );
-    if (!allocation) {
-      return res
-        .status(403)
-        .json({ message: "This subject is not assigned to the faculty." });
-    }
-
-    const sanitizedEntries = rawEntries
-      .map((entry, idx) => ({
-        hourNo: Number(entry.hourNo) || idx + 1,
-        sessionType,
-        moduleLabel: String(entry.moduleLabel || `Lecture ${idx + 1}`).trim(),
-        plannedTopic: String(entry.plannedTopic || "").trim(),
-        actualTopic: String(entry.actualTopic || "").trim(),
-        status: String(entry.status || "").trim(),
-        remarks: String(entry.remarks || "").trim(),
-      }))
-      .filter((entry) => entry.plannedTopic.length > 0);
-
-    if (sanitizedEntries.length === 0) {
-      return res.status(400).json({
-        message: "At least one lecture with a topic is required.",
-      });
-    }
-
-    const subjectName = String(
-      req.body.subjectName || allocation.subject_name || "",
-    ).trim();
-    const totalHours = sanitizedEntries.length;
-
-    await db.query(
-      `INSERT INTO faculty_lesson_plans
-         (faculty_id, dept_code, academic_year, semester, section, subject_code,
-          subject_name, session_type, total_hours, syllabus_file_name, entries_json,
-          hod_status, submitted_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Submitted', CURRENT_TIMESTAMP)
-       ON DUPLICATE KEY UPDATE
-         dept_code = VALUES(dept_code),
-         subject_name = VALUES(subject_name),
-         total_hours = VALUES(total_hours),
-         syllabus_file_name = VALUES(syllabus_file_name),
-         entries_json = VALUES(entries_json),
-         hod_status = 'Submitted',
-         submitted_at = CURRENT_TIMESTAMP,
-         updated_at = CURRENT_TIMESTAMP`,
-      [
-        facultyId,
-        allocation.dept_code || "",
-        academicYear,
-        semester,
-        section,
-        subjectCode,
-        subjectName,
-        sessionType,
-        totalHours,
-        fileName,
-        JSON.stringify(sanitizedEntries),
-      ],
-    );
-
-    const submittedAt = new Date().toISOString();
-    return res.status(201).json({
-      message: "Lesson plan submitted to HOD successfully.",
-      lessonPlan: {
-        sessionType,
-        totalHours,
-        fileName,
-        hodStatus: "Submitted",
-        submittedAt,
-        entries: sanitizedEntries,
-      },
-    });
-  } catch (err) {
-    console.error("Error submitting faculty lesson plan:", err);
-    return res.status(500).json({
-      message: "Failed to submit lesson plan to HOD.",
-      error: err.message,
-    });
-  }
-};
+// Compatibility exports share the canonical approval workflow; legacy callers
+// must never bypass HOD review state or approved-plan locking.
+exports.getFacultyLessonPlan = (req, res) =>
+  require("./facultyLessonPlanController").load(req, res);
+exports.submitFacultyLessonPlan = (req, res) =>
+  require("./facultyLessonPlanController").save(req, res);
 
 let practicalBatchTablesPromise;
 const ensurePracticalBatchTables = async (runner = db) => {
@@ -2839,7 +2748,11 @@ exports.assignStudentsToPracticalBatch = async (req, res) => {
     const usns = [
       ...new Set(
         rawUsns
-          .map((value) => String(value || "").trim().toUpperCase())
+          .map((value) =>
+            String(value || "")
+              .trim()
+              .toUpperCase(),
+          )
           .filter(Boolean),
       ),
     ];
@@ -3130,7 +3043,9 @@ exports.getFacultyPracticalBatches = async (req, res) => {
       return res.status(403).json({ message: "Faculty access is required." });
     }
 
-    const facultyId = String(req.user.username || "").trim().toUpperCase();
+    const facultyId = String(req.user.username || "")
+      .trim()
+      .toUpperCase();
     const subjectCode = String(req.query.subject_code || "")
       .trim()
       .toUpperCase();
@@ -3190,9 +3105,7 @@ exports.getFacultyPracticalBatches = async (req, res) => {
 
     const registeredUsns = new Set(classStudents.map((row) => row.usn));
     const enrolledYears = [
-      ...new Set(
-        classStudents.map((row) => row.enrolled_year).filter(Boolean),
-      ),
+      ...new Set(classStudents.map((row) => row.enrolled_year).filter(Boolean)),
     ];
     if (enrolledYears.length === 0) {
       const startYear = academicYear.slice(0, 4);
@@ -3245,7 +3158,11 @@ exports.getFacultyPracticalBatches = async (req, res) => {
 
     const scopeMap = new Map();
     batchRows.forEach((row) => {
-      const scopeKey = `${String(row.enrolled_year || "").trim()}|${String(row.semester || "").trim()}|${String(row.section || "").trim().toUpperCase()}`;
+      const scopeKey = `${String(row.enrolled_year || "").trim()}|${String(row.semester || "").trim()}|${String(
+        row.section || "",
+      )
+        .trim()
+        .toUpperCase()}`;
       if (!scopeMap.has(scopeKey)) {
         scopeMap.set(scopeKey, {
           isExact:
@@ -3296,10 +3213,7 @@ exports.getFacultyPracticalBatches = async (req, res) => {
           });
         } else {
           const existing = mergedByBatchNumber.get(batchNumber);
-          const mergedSet = new Set([
-            ...existing.studentIds,
-            ...rowStudentIds,
-          ]);
+          const mergedSet = new Set([...existing.studentIds, ...rowStudentIds]);
           existing.studentIds = [...mergedSet].sort();
         }
       });

@@ -13,8 +13,13 @@ module.exports = async function verifyToken(req, res, next) {
   }
 
   const token = parts[1];
+  let decoded;
   try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET || 'ajiet_super_secret_jwt_key_2026_secure');
+    decoded = jwt.verify(token, process.env.JWT_SECRET || 'ajiet_super_secret_jwt_key_2026_secure');
+  } catch (error) {
+    return res.status(401).json({ code: error.name === 'TokenExpiredError' ? 'AUTH_SESSION_EXPIRED' : 'AUTH_SESSION_INVALID', message: 'Invalid or expired session. Please log in again.' });
+  }
+  try {
     if (decoded.role === 'hod') {
       const [[hod]] = await db.query(`SELECT f.is_first_login, hp.is_active, hp.completed_at FROM faculty f
         JOIN hod_profiles hp ON hp.faculty_id = f.faculty_id WHERE f.faculty_id = ? AND f.is_hod = TRUE`, [decoded.username]);
@@ -32,6 +37,7 @@ module.exports = async function verifyToken(req, res, next) {
     req.user = decoded;
     next();
   } catch (err) {
-    return res.status(403).json({ message: 'Invalid or expired session. Please log in again.' });
+    console.error('Session account check failed:', err.code || err.name);
+    return res.status(503).json({ message: 'Unable to verify your account right now. Please try again.' });
   }
 };

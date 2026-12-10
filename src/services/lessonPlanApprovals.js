@@ -41,9 +41,21 @@ function createLessonPlanApprovals(db, storage) {
   async function initial(scoped) {
     await ensure();
     const [[existing]] = await db.query('SELECT * FROM lesson_plan_approvals WHERE plan_key = ?', [scoped.key]);
-    if (existing) return existing;
+    if (existing && (existing.status !== 'Draft' || existing.plan_json || existing.revision > 0)) return existing;
     // Preserve submissions saved before the approval workflow was introduced.
     const old = await storage.load(scoped.facultyId, scoped);
+    if (existing) {
+      if (old?.entries?.length) {
+        const oldStatus = ['Approved', 'Rejected'].includes(old.hodStatus) ? old.hodStatus : 'Submitted';
+        // A shadowed legacy submit route may have saved the plan after an empty
+        // approval placeholder was created. Promote only that untouched placeholder.
+        await db.query(`UPDATE lesson_plan_approvals SET status = ?, revision = 1, plan_json = ?, submitted_at = ?, dept_code = ?
+          WHERE plan_key = ? AND status = 'Draft' AND revision = 0 AND plan_json IS NULL`, [oldStatus, JSON.stringify(old), new Date(old.submittedAt || Date.now()), scoped.dept_code, scoped.key]);
+        const [[updated]] = await db.query('SELECT * FROM lesson_plan_approvals WHERE plan_key = ?', [scoped.key]);
+        return updated;
+      }
+      return existing;
+    }
     const status = old ? (['Approved', 'Rejected'].includes(old.hodStatus) ? old.hodStatus : 'Submitted') : 'Draft';
     await db.query(`INSERT IGNORE INTO lesson_plan_approvals (plan_key, faculty_id, dept_code, subject_code, academic_year, semester, section, session_type, status, revision, plan_json, submitted_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [scoped.key, scoped.facultyId, scoped.dept_code, scoped.subjectCode, scoped.academicYear, scoped.semester, scoped.section, scoped.sessionType, status, old ? 1 : 0, old ? JSON.stringify(old) : null, old ? new Date(old.submittedAt || Date.now()) : null]);
