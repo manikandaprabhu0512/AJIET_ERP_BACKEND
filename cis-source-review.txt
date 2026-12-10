@@ -1,0 +1,130 @@
+PCC-PEC-OEC (4 Credits) template 1
+1
+Radar Communication Semester 5
+Course Code BEC714D CIE Marks 50
+Teaching Hours/Week (L:T:P: S) 3:0:0:0 SEE Marks 50
+Total Hours of Pedagogy 40 Hours Total Marks 100
+Credits 04 Exam Hours 3 Hours
+Examination type (SEE) Theory
+Course objectives: This Course will enable the students to
+• Understand the concepts of Radar, types of Radar and Applications.
+• Understand the various measurements in Radar and Propagation of waves.
+• Understand the various types of Radar and its functions.
+Teaching-Learning Process (General Instructions)
+These are sample Strategies, which teachers can use to accelerate the attainment of the various course
+outcomes.
+1. Lecture method (L) does not mean only the traditional lecture method, but a different type of teaching
+method may be adopted to develop the outcomes.
+2. Show Video/animation films to explain the functioning of various modulation techniques, Channel, and
+source coding.
+3. Encourage collaborative (Group) Learning in the class
+4. Ask at least three HOTS (Higher-order Thinking) questions in the class, which promotes critical thinking
+5. Adopt Problem Based Learning (PBL), which fosters students’ Analytical skills, develop thinking skills
+such as the ability to evaluate, generalize & analyze information rather than simply recall it.
+6. Topics will be introduced in multiple representations.
+7. Show the different ways to solve the same problem and encourage the students to come up with their own
+creative ways to solve them.
+8. Discuss how every concept can be applied to the real world - and when that's possible, it helps improve the
+students' understanding.
+Module-1
+Introduction to RADAR: Basic Radar, Simple Radar equation, Radar Block diagram, Radar Frequencies,
+Applications of Radar.
+The RADAR Equation: Detection of signals in Noise, Receiver Noise and SNR, Integration of Radar Pulses,
+Radar Cross section of Targets, Radar Cross section Fluctuations, Transmitter Power, Pulse Repetition
+Frequency, Antenna parameters, System Losses.
+[Text1: 1.1 to 1.5, 2.2, 2.3, 2.6 to 2.12]
+Module-2
+MTI and Pulse Doppler Radar: Introduction to Doppler and MTI Radar, Delay-Line Cancelers, Moving
+Target Detector, Pulse Doppler radar.
+Tracking Radar: Tracking with Radar, Mono-pulse tracking, Conical Scanning and Sequential Lobing,
+Tracking in Range, Comparison of Trackers.
+[Text1: 3.1, 3.2, 3.6, 3.9, 4.1, 4.2, 4.3, 4.6, 4.8]
+Module-3
+Information from Radar Signals: Introduction, Basic Radar Measurements, Accuracy of measurements.
+Radar Clutter: Introduction, Surface-Clutter Radar equation, Land clutter sea Clutter.
+Propagation of Radar Waves: Introduction, Scattering from Flat Earth, Scattering from the Round Earth’s
+Surface, Atmospheric Refraction.
+[Text1: 6.1, 6.2, 6.3, 7.1 to 7.4, 8.1 to 8.4.]
+Module-4
+@#Nov2024
+
+-- 1 of 3 --
+
+PCC-PEC-OEC (4 Credits) template 2
+2
+Radar Transmitters: Introduction, Linear beam power tubes, solid state RF power sources.
+Radar Receiver: Fundamentals, Receiver Noise Figure, Super heterodyne receiver, Duplexer.
+[Text1: 10.1, 10.2, 10.3, 11.1 to 11.4]
+Module-5
+Synthetic Aperture Radar (SAR): Introduction, SAR History, General Description – Resolution, SAR Signal
+processing, Radar Equation of the SAR system, SAR system Design considerations.
+Over-the-Horizon Radar (OTHR): Introduction, Classification, Ionospheric effects, Ray path trajectories,
+Principles of OTHR systems.
+Secondary Surveillance Radar: Introduction, Principles of SSR, Deficiencies in SSR, Solution to deficiencies,
+Range performance in SSR.
+[Text-2: 9.1 to 9.6, 14.3 to 14.6, 15.1 to 15.5]
+Course outcome (Course Skill Set)
+At the end of the course, the student will be able to :
+1. Explain the principles of Radar.
+2. Analyze the tracking in radar and modelling of Radars.
+3. Analyze the limitations, interference and propagation of Radar waves.
+4. Describe the Radar transmitter and receiver, and modern Radars.
+Assessment Details (both CIE and SEE)
+The weightage of Continuous Internal Evaluation (CIE) is 50% and for Semester End Exam (SEE) is
+50%. The minimum passing mark for the CIE is 40% of the maximum marks (20 marks out of 50)
+and for the SEE minimum passing mark is 35% of the maximum marks (18 out of 50 marks). The
+student is declared as a pass in the course if he/she secures a minimum of 40% (40 marks out of
+100) in the sum total of the CIE (Continuous Internal Evaluation) and SEE (Semester End
+Examination) taken together.
+Continuous Internal Evaluation:
+• There are 25 marks for the CIE's Assignment component and 25 for the Internal Assessment
+Test component.
+• Each test shall be conducted for 25 marks. The first test will be administered after 40-50% of
+the coverage of the syllabus, and the second test will be administered after 85-90% of the
+coverage of the syllabus. The average of the two tests shall be scaled down to 25 marks
+• Any two assignment methods mentioned in the 22OB4.2, if an assignment is project-based then
+only one assignment for the course shall be planned. The schedule for assignments shall be
+planned properly by the course teacher. The teacher should not conduct two assignments at the
+end of the semester if two assignments are planned. Each assignment shall be conducted for 25
+marks. (If two assignments are conducted then the sum of the two assignments shall be scaled
+down to 25 marks)
+• The final CIE marks of the course out of 50 will be the sum of the scale-down marks of tests and
+assignment/s marks.
+Internal Assessment Test question paper is designed to attain the different levels of Bloom’s taxonomy
+as per the outcome defined for the course.
+Semester-End Examination:
+Theory SEE will be conducted by University as per the scheduled timetable, with common question papers for
+the course (duration 03 hours).
+@#Nov2024
+
+-- 2 of 3 --
+
+PCC-PEC-OEC (4 Credits) template 3
+3
+1. The question paper will have ten questions. Each question is set for 20 marks.
+2. There will be 2 questions from each module. Each of the two questions under a module (with a maximum
+of 3 sub-questions), should have a mix of topics under that module.
+3. The students have to answer 5 full questions, selecting one full question from each module.
+Marks scored shall be proportionally reduced to 50 marks.
+Suggested Learning Resources:
+Text Books:
+1. Merrill L. Skolnik, “Introduction to RADAAR Systems”, 3rd edition, Mc Graw Hill Education (India)
+Private Limited, 2016 (Reprint), ISBN 978-0-07-044533-8.
+2. Habibur Rahman, “Fundamental Principles of RADAR”, CRC Press, 2019, ISBN: 978-1-138-38779-9.
+Reference Books
+1. Mark A Richards, James A. Scheer, William A. Holm, “Principles of Modern RADAR”, Yesdee Publishing
+Private Ltd, , 2012, ISBN: 978-93-80381-29-9.
+2. Bassem R. Mahafza, “ Radar Systems Analysis and Design using MATLAB”, 4th edition, CRC press, 2022,
+ISBN 978-0-367-50793-0.
+3. J.C. Toomay, Paul J. Hannen; “Principles of Radar”, Third Edition, PHI Learning Pvt Ltd., 2011, ISBN : 978-
+81-203-4155-9.
+Web links and Video Lectures (e-Resources):
+1. NPTEL : Radar Principles
+https://archive.nptel.ac.in/courses/108/105/108105154/
+Activity Based Learning (Suggested Activities in Class)/ Practical Based learning
+1. Experiential Learning by using free and open source software’s OCTAVE or Python
+2. Experiential Learning / Simulation using MATLAB.
+@#Nov2024
+
+-- 3 of 3 --
+
