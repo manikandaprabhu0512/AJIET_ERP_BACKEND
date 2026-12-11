@@ -373,6 +373,7 @@ test("failed database connection cleans up only the just-uploaded CIS asset", as
 
 function fixtureContent() {
   return {
+    formatVersion: 1,
     modules: [
       {
         number: 1,
@@ -458,23 +459,94 @@ test("legacy cache upgrades once, repeated downloads reuse it, and failures pres
   assert.equal(JSON.stringify(content), before);
 });
 
-test('mismatched syllabus downloads only in explicit backend development mode', async () => {
-  const { VERSION } = require('./cisExtraction');
-  const content = { ...fixtureContent(), extractionVersion: VERSION, subjectCode: 'BEC714D' };
-  const db = { query: async sql => {
-    if (sql.startsWith('CREATE')) return [[]];
-    if (sql.includes('FROM curriculum_subject_allotments')) return [[subject]];
-    if (sql.includes('FROM cis_sources')) return [[{content_json: JSON.stringify(content), original_name: 'radar.pdf'}]];
-    if (sql.includes('FROM cis_submissions')) return [[]];
-    throw Error(sql);
-  }};
-  for (const mode of ['production', 'test', undefined]) {
-    const service = createCisWorkflow(db, null, {env: {NODE_ENV: mode}});
-    await assert.rejects(service.template('EC0001', 1), {status: 409});
+test("mismatched syllabus downloads only in explicit backend development mode", async () => {
+  const { VERSION } = require("./cisExtraction");
+  const content = {
+    ...fixtureContent(),
+    extractionVersion: VERSION,
+    subjectCode: "BEC714D",
+  };
+  const db = {
+    query: async (sql) => {
+      if (sql.startsWith("CREATE")) return [[]];
+      if (sql.includes("FROM curriculum_subject_allotments"))
+        return [[subject]];
+      if (sql.includes("FROM cis_sources"))
+        return [
+          [
+            {
+              content_json: JSON.stringify(content),
+              original_name: "radar.pdf",
+            },
+          ],
+        ];
+      if (sql.includes("FROM cis_submissions")) return [[]];
+      throw Error(sql);
+    },
+  };
+  for (const mode of ["production", "test", undefined]) {
+    const service = createCisWorkflow(db, null, { env: { NODE_ENV: mode } });
+    await assert.rejects(service.template("EC0001", 1), { status: 409 });
   }
-  const development = createCisWorkflow(db, null, {env: {NODE_ENV: 'development'}});
-  const result = await development.template('EC0001', 1);
+  const development = createCisWorkflow(db, null, {
+    env: { NODE_ENV: "development" },
+  });
+  const result = await development.template("EC0001", 1);
   assert.ok(Buffer.isBuffer(result.buffer));
-  assert.equal(result.fileName, subject.subject_code + '_CIS.docx');
-  assert.match((await development.state('EC0001', 1)).source.mismatchWarning, /Development preview/);
+  assert.equal(result.fileName, subject.subject_code + "_CIS.docx");
+  assert.match(
+    (await development.state("EC0001", 1)).source.mismatchWarning,
+    /Development preview/,
+  );
+});
+
+test("course-content formatting centers entry columns, removes chapter lists and preserves source bold headings", () => {
+  const { stripChapterReferences } = require("./cisFormatting");
+  assert.equal(
+    stripChapterReferences(
+      "ARP (1.1,1.2, 1.3.1to 1.3.4,2.2) [Text-2: 9.1 to 9.6]",
+    ),
+    "ARP",
+  );
+  assert.equal(
+    stripChapterReferences("Wi-Fi (802.11) and Radar (SAR)"),
+    "Wi-Fi (802.11) and Radar (SAR)",
+  );
+  const data = fixtureContent();
+  data.boldTexts = ["Introduction to networks:"];
+  data.modules[0].details = "Introduction to networks: ARP (1.1,1.2)";
+  const xml = validateDocx(buildCisDocx(subject, data))
+    .file("word/document.xml")
+    .asText();
+  const d = new DOMParser().parseFromString(xml, "application/xml");
+  const table = children(d.getElementsByTagNameNS(W, "body")[0], "tbl")[1];
+  for (const row of children(table, "tr"))
+    for (const index of [0, 2, 3]) {
+      const tc = children(row, "tc")[index];
+      assert.equal(
+        tc.getElementsByTagNameNS(W, "vAlign")[0].getAttributeNS(W, "val"),
+        "center",
+      );
+      assert.equal(
+        tc.getElementsByTagNameNS(W, "jc")[0].getAttributeNS(W, "val"),
+        "center",
+      );
+    }
+  const cell = children(children(table, "tr")[1], "tc")[1];
+  assert.doesNotMatch(cell.textContent, /1\.1/);
+  const runs = Array.from(cell.getElementsByTagNameNS(W, "r"));
+  assert.ok(
+    runs.some(
+      (r) =>
+        r.textContent === "Introduction to networks:" &&
+        r.getElementsByTagNameNS(W, "b").length,
+    ),
+  );
+  assert.ok(
+    runs.some(
+      (r) =>
+        r.textContent.includes("ARP") &&
+        !r.getElementsByTagNameNS(W, "b").length,
+    ),
+  );
 });

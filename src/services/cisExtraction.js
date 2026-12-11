@@ -279,6 +279,7 @@ async function extractCisFile(file, options) {
   const data = await extractCis(await extractSyllabusText(file), options);
   return {
     ...data,
+    ...(await require("./cisFormatting").extractCisFormatting(file)),
     sourceHash: createHash("sha256").update(file.buffer).digest("hex"),
   };
 }

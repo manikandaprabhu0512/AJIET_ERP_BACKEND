@@ -3,6 +3,7 @@ const path = require("node:path");
 const Zip = require("pizzip");
 const { DOMParser, XMLSerializer } = require("@xmldom/xmldom");
 const W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+const { stripChapterReferences } = require("./cisFormatting");
 const direct = (node, name) =>
   Array.from(node.childNodes).filter((n) => n.localName === name);
 function validateDocx(buffer) {
@@ -109,9 +110,15 @@ function buildCisDocx(subject, data) {
       font.setAttributeNS(W, "w:hAnsi", "Times New Roman");
       pr.appendChild(font);
       const size = doc.createElementNS(W, "w:sz");
-      size.setAttributeNS(W, "w:val", "22");
+      size.setAttributeNS(W, "w:val", "24");
       pr.appendChild(size);
-      if (bold) pr.appendChild(doc.createElementNS(W, "w:b"));
+      if (bold) {
+        pr.appendChild(doc.createElementNS(W, "w:b"));
+        // Word uses paragraph-mark formatting when typing into an empty cell.
+        const paragraphProperties = doc.createElementNS(W, "w:pPr");
+        paragraphProperties.appendChild(pr.cloneNode(true));
+        p.appendChild(paragraphProperties);
+      }
       r.appendChild(pr);
       const t = doc.createElementNS(W, "w:t");
       t.textContent = line;
@@ -166,7 +173,7 @@ function buildCisDocx(subject, data) {
     "",
   ];
   direct(tables[0], "tr").forEach((r, i) =>
-    cell(direct(r, "tc")[1], fields[i] || ""),
+    cell(direct(r, "tc")[1], fields[i] || "", true),
   );
   for (const p of direct(body, "p"))
     if (p.textContent.includes("Academic Year:")) {
@@ -178,7 +185,12 @@ function buildCisDocx(subject, data) {
           "Academic Year: " +
           String(subject.academic_year).replace(/^(\d{4})-(\d{2})$/, "$1-20$2");
     }
-  const moduleRows = data.modules.map((m) => [m.number, m.details, "", ""]);
+  const moduleRows = data.modules.map((m) => [
+    m.number,
+    stripChapterReferences(m.details),
+    "",
+    "",
+  ]);
   if (subject.subject_category === "IPCC" && data.experiments.length)
     moduleRows.push([
       6,
@@ -194,6 +206,68 @@ function buildCisDocx(subject, data) {
       "",
     ]);
   replaceRows(tables[1], 1, moduleRows);
+  function centerCell(tc) {
+    let props = direct(tc, "tcPr")[0];
+    if (!props) {
+      props = doc.createElementNS(W, "w:tcPr");
+      tc.insertBefore(props, tc.firstChild);
+    }
+    for (const old of direct(props, "vAlign")) props.removeChild(old);
+    const vertical = doc.createElementNS(W, "w:vAlign");
+    vertical.setAttributeNS(W, "w:val", "center");
+    props.appendChild(vertical);
+    for (const paragraph of direct(tc, "p")) {
+      let pr = direct(paragraph, "pPr")[0];
+      if (!pr) {
+        pr = doc.createElementNS(W, "w:pPr");
+        paragraph.insertBefore(pr, paragraph.firstChild);
+      }
+      for (const old of direct(pr, "jc")) pr.removeChild(old);
+      const align = doc.createElementNS(W, "w:jc");
+      align.setAttributeNS(W, "w:val", "center");
+      pr.appendChild(align);
+    }
+  }
+  for (const row of direct(tables[1], "tr")) {
+    const cells = direct(row, "tc");
+    for (const index of [0, 2, 3]) {
+      const tc = cells[index];
+      centerCell(tc);
+    }
+    // Match source PDF bold spans only within the module details.
+    for (const t of Array.from(cells[1].getElementsByTagNameNS(W, "t"))) {
+      const text = t.textContent,
+        intervals = [];
+      for (const phrase of data.boldTexts || []) {
+        const pattern = phrase
+          .trim()
+          .split(/\s+/)
+          .map((v) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+          .join("\\s*");
+        if (!pattern) continue;
+        const match = new RegExp(pattern).exec(text);
+        if (match) intervals.push([match.index, match.index + match[0].length]);
+      }
+      if (!intervals.length) continue;
+      const boundaries = [
+        ...new Set([0, text.length, ...intervals.flat()]),
+      ].sort((a, b) => a - b);
+      const original = t.parentNode;
+      for (let i = 0; i < boundaries.length - 1; i++) {
+        const [start, end] = [boundaries[i], boundaries[i + 1]],
+          run = original.cloneNode(true);
+        const value = run.getElementsByTagNameNS(W, "t")[0];
+        value.textContent = text.slice(start, end);
+        value.setAttribute("xml:space", "preserve");
+        if (intervals.some(([a, b]) => start >= a && end <= b))
+          run
+            .getElementsByTagNameNS(W, "rPr")[0]
+            .appendChild(doc.createElementNS(W, "w:b"));
+        original.parentNode.insertBefore(run, original);
+      }
+      original.parentNode.removeChild(original);
+    }
+  }
   const books = [
     ...data.textbooks.map((v, i) => ["T-" + (i + 1), v]),
     ...data.references.map((v, i) => ["R-" + (i + 1), v]),
@@ -213,6 +287,15 @@ function buildCisDocx(subject, data) {
     4,
     outcomes.map((v, i) => ["CO" + (i + 1), v, ...Array(15).fill("")]),
   );
+  const matrixRows = direct(tables[5], "tr");
+  // Summary entries and all PO/PSO score cells inherit centered typing alignment.
+  direct(matrixRows[1], "tc").slice(1).forEach(centerCell);
+  matrixRows
+    .slice(2, 4)
+    .forEach((row) => direct(row, "tc").forEach(centerCell));
+  matrixRows
+    .slice(4)
+    .forEach((row) => direct(row, "tc").slice(2).forEach(centerCell));
   replaceRows(
     tables[6],
     1,
@@ -304,6 +387,37 @@ function buildCisDocx(subject, data) {
         pr.appendChild(doc.createElementNS(W, "w:tblHeader"));
       }),
   );
+  // Word sizes are half-points: 24 = 12 pt. Apply to text and paragraph
+  // marks so empty manual-entry cells also start at the required size.
+  const setTwelvePoints = (properties) => {
+    for (const name of ["sz", "szCs"]) {
+      for (const old of direct(properties, name)) properties.removeChild(old);
+      const size = doc.createElementNS(W, "w:" + name);
+      size.setAttributeNS(W, "w:val", "24");
+      properties.appendChild(size);
+    }
+  };
+  for (const run of Array.from(body.getElementsByTagNameNS(W, "r"))) {
+    let properties = direct(run, "rPr")[0];
+    if (!properties) {
+      properties = doc.createElementNS(W, "w:rPr");
+      run.insertBefore(properties, run.firstChild);
+    }
+    setTwelvePoints(properties);
+  }
+  for (const paragraph of Array.from(body.getElementsByTagNameNS(W, "p"))) {
+    let properties = direct(paragraph, "pPr")[0];
+    if (!properties) {
+      properties = doc.createElementNS(W, "w:pPr");
+      paragraph.insertBefore(properties, paragraph.firstChild);
+    }
+    let mark = direct(properties, "rPr")[0];
+    if (!mark) {
+      mark = doc.createElementNS(W, "w:rPr");
+      properties.appendChild(mark);
+    }
+    setTwelvePoints(mark);
+  }
   zip.file("word/document.xml", new XMLSerializer().serializeToString(doc));
   return zip.generate({ type: "nodebuffer", compression: "DEFLATE" });
 }

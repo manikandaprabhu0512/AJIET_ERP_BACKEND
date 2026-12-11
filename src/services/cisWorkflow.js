@@ -8,9 +8,17 @@ const validId = (id) => {
 };
 const fail = (m, s = 400) => Object.assign(Error(m), { status: s });
 const parse = (v) => (typeof v === "string" ? JSON.parse(v) : v);
-function createCisWorkflow(db, storage, { extractFile = extractCisFile, env = process.env } = {}) {
-  const allowsMismatchedSyllabus = () => env.NODE_ENV === 'development';
-  const mismatched = (content, subject) => Boolean(content?.subjectCode && content.subjectCode.toUpperCase() !== subject.subject_code.toUpperCase());
+function createCisWorkflow(
+  db,
+  storage,
+  { extractFile = extractCisFile, env = process.env } = {},
+) {
+  const allowsMismatchedSyllabus = () => env.NODE_ENV === "development";
+  const mismatched = (content, subject) =>
+    Boolean(
+      content?.subjectCode &&
+      content.subjectCode.toUpperCase() !== subject.subject_code.toUpperCase(),
+    );
   let ready;
   const extracting = new Map();
   async function extract(file) {
@@ -230,8 +238,8 @@ function createCisWorkflow(db, storage, { extractFile = extractCisFile, env = pr
           ? {
               fileName: source.original_name,
               mismatchWarning: mismatched(content, s)
-                ? `Syllabus code ${content.subjectCode} differs from selected subject ${s.subject_code}. ${allowsMismatchedSyllabus() ? 'Development preview: download is allowed for testing.' : 'Attach the correct syllabus before downloading.'}`
-                : '',
+                ? `Syllabus code ${content.subjectCode} differs from selected subject ${s.subject_code}. ${allowsMismatchedSyllabus() ? "Development preview: download is allowed for testing." : "Attach the correct syllabus before downloading."}`
+                : "",
               needsExtraction: content.extractionVersion !== VERSION,
               updatedAt: source.updated_at,
               modules: content.modules.length,
@@ -281,6 +289,27 @@ function createCisWorkflow(db, storage, { extractFile = extractCisFile, env = pr
             ". Attach the correct syllabus before downloading.",
           409,
         );
+      if (data.formatVersion !== 1) {
+        data = {
+          ...data,
+          ...(await require("./cisFormatting").extractCisFormatting({
+            originalname: source.original_name,
+            buffer: await readSource(source),
+          })),
+        };
+        const [updated] = await db.query(
+          "UPDATE cis_sources SET content_json=? WHERE allocation_id=? AND asset_json=?",
+          [
+            JSON.stringify(data),
+            id,
+            typeof source.asset_json === "string"
+              ? source.asset_json
+              : JSON.stringify(source.asset_json),
+          ],
+        );
+        if (!updated.affectedRows)
+          throw fail("The syllabus changed. Download again.", 409);
+      }
       s.degree = ["MBA", "MCA"].includes(s.dept_code)
         ? "P.G."
         : data.degree || "";

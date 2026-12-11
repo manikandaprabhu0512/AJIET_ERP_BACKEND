@@ -2304,13 +2304,8 @@ exports.getStudentActivities = async (req, res) => {
       return res.status(400).json({ message: "USN is required." });
     }
 
-    // 1. Determine highest enrolled semester (Option B: max semester from enrollments or default to 1)
-    const [[maxSemRow]] = await db.query(
-      "SELECT COALESCE(MAX(semester), 1) AS maxSemester FROM student_course_enrollments WHERE UPPER(usn) = ?",
-      [usn],
-    );
-
-    const maxSem = maxSemRow?.maxSemester || 1;
+    // Use the actual profile semester; course enrollments can include future terms.
+    const maxSem = await require('../services/studentActivitySemester').currentActivitySemester(db, usn);
     // Eligible semesters from 1 to maxSem
     const eligibleSemesters = [];
     for (let s = 1; s <= maxSem; s++) {
@@ -2375,12 +2370,8 @@ exports.addStudentActivity = async (req, res) => {
       });
     }
 
-    // Verify semester is within eligible range (Option B)
-    const [[maxSemRow]] = await db.query(
-      "SELECT COALESCE(MAX(semester), 1) AS maxSemester FROM student_course_enrollments WHERE UPPER(usn) = ?",
-      [usn],
-    );
-    const maxAllowed = maxSemRow?.maxSemester || 1;
+    // Enforce the same current-profile semester limit before uploading proof.
+    const maxAllowed = await require('../services/studentActivitySemester').currentActivitySemester(db, usn);
     if (
       !Number.isInteger(Number(semester)) ||
       Number(semester) < 1 ||
