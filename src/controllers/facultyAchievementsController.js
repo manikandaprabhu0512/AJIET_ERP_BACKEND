@@ -21,6 +21,7 @@ function formatPublication(row) {
     isStarredCitation: Boolean(row.is_starred_citation),
     year: row.year ? Number(row.year) : (row.created_at ? new Date(row.created_at).getFullYear() : 2025),
     documentName: row.document_name || '',
+    hasDocument: Boolean(row.document_data),
     createdAt: row.created_at
   };
 }
@@ -41,6 +42,7 @@ function formatPatent(row) {
     status: row.status || 'Published',
     patentType: row.patent_type || 'Utility',
     certificateName: row.certificate_name || '',
+    hasDocument: Boolean(row.document_data),
     createdAt: row.created_at
   };
 }
@@ -60,6 +62,7 @@ function formatFunding(row) {
     fundAmount: row.fund_amount,
     status: row.status || 'Submitted',
     documentName: row.document_name || '',
+    hasDocument: Boolean(row.document_data),
     createdAt: row.created_at
   };
 }
@@ -81,6 +84,7 @@ function formatResearch(row) {
     year: row.year || '',
     status: row.status || 'Course Work Completion',
     documentName: row.document_name || '',
+    hasDocument: Boolean(row.document_data),
     createdAt: row.created_at
   };
 }
@@ -100,6 +104,7 @@ function formatAward(row) {
     awardDate: row.award_date || '',
     recognitionLevel: row.recognition_level || 'National',
     certificateName: row.certificate_name || '',
+    hasDocument: Boolean(row.document_data),
     createdAt: row.created_at
   };
 }
@@ -168,53 +173,106 @@ function formatUniversityResponsibility(row) {
     fromDate: row.from_date || '',
     toDate: row.to_date || '',
     documentName: row.document_name || '',
+    hasDocument: Boolean(row.document_data),
     createdAt: row.created_at
   };
 }
 
+const ACHIEVEMENT_DOCUMENT_SECTIONS = {
+  publications: { table: 'faculty_publications', afterColumn: 'year', nameColumn: 'document_name', prefix: /^PUB-/ },
+  patents: { table: 'faculty_patents', afterColumn: 'patent_type', nameColumn: 'certificate_name', prefix: /^PAT-/ },
+  funding: { table: 'faculty_funding', afterColumn: 'status', nameColumn: 'document_name', prefix: /^FUND-/ },
+  research: { table: 'faculty_research', afterColumn: 'status', nameColumn: 'document_name', prefix: /^RES-/ },
+  awards: { table: 'faculty_awards', afterColumn: 'recognition_level', nameColumn: 'certificate_name', prefix: /^AWD-/ },
+  'university-responsibilities': {
+    table: 'faculty_university_responsibilities',
+    afterColumn: 'document_name',
+    nameColumn: 'document_name',
+    prefix: /^UR-/,
+  },
+};
+
+const MAX_DOCUMENT_DATA_CHARS = 4.5 * 1024 * 1024;
+const ALLOWED_DOCUMENT_DATA_URL = /^data:(image\/(?:jpeg|png|webp|gif)|application\/pdf|application\/msword|application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.document);base64,[A-Za-z0-9+/=]+$/i;
+
+function normalizeAchievementDocumentData(rawValue) {
+  if (rawValue === undefined || rawValue === null || rawValue === '') return '';
+  if (typeof rawValue !== 'string') {
+    throw Object.assign(new Error('Invalid achievement document payload.'), { status: 400 });
+  }
+  const trimmed = rawValue.trim();
+  if (!trimmed) return '';
+  if (trimmed.length > MAX_DOCUMENT_DATA_CHARS) {
+    throw Object.assign(new Error('Uploaded document exceeds the 2.5 MB limit.'), { status: 400 });
+  }
+  if (!ALLOWED_DOCUMENT_DATA_URL.test(trimmed)) {
+    throw Object.assign(new Error('Unsupported document format. Upload a JPEG, PNG, WebP, PDF, DOC, or DOCX file.'), { status: 400 });
+  }
+  return trimmed;
+}
+
 const ensuredDocumentColumns = new Set();
+const ensuredDocumentDataTables = new Set();
 let universityResponsibilityTableEnsured = false;
 
 async function ensureUniversityResponsibilityTable() {
-  if (universityResponsibilityTableEnsured) return;
-  await db.query(`
-    CREATE TABLE IF NOT EXISTS faculty_university_responsibilities (
-      id INT AUTO_INCREMENT PRIMARY KEY,
-      faculty_id VARCHAR(50) NOT NULL,
-      academic_year VARCHAR(20) NOT NULL DEFAULT '2026',
-      responsibility VARCHAR(255) NOT NULL,
-      from_date VARCHAR(50) DEFAULT '',
-      to_date VARCHAR(50) DEFAULT '',
-      document_name VARCHAR(255) DEFAULT '',
-      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      INDEX idx_fur_fac_year (faculty_id, academic_year)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-  `);
-  universityResponsibilityTableEnsured = true;
+  if (!universityResponsibilityTableEnsured) {
+    await db.query(`
+      CREATE TABLE IF NOT EXISTS faculty_university_responsibilities (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        faculty_id VARCHAR(50) NOT NULL,
+        academic_year VARCHAR(20) NOT NULL DEFAULT '2026',
+        responsibility VARCHAR(255) NOT NULL,
+        from_date VARCHAR(50) DEFAULT '',
+        to_date VARCHAR(50) DEFAULT '',
+        document_name VARCHAR(255) DEFAULT '',
+        document_data MEDIUMTEXT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        INDEX idx_fur_fac_year (faculty_id, academic_year)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    `);
+    universityResponsibilityTableEnsured = true;
+  }
+  await ensureAchievementDocumentDataColumn('faculty_university_responsibilities', 'document_name');
 }
 
-async function ensureAchievementDocumentColumn(tableName, afterColumn) {
-  if (ensuredDocumentColumns.has(tableName)) return;
-  const [cols] = await db.query(
-    `SHOW COLUMNS FROM ${tableName} LIKE 'document_name'`
-  );
+async function ensureAchievementDocumentDataColumn(tableName, afterColumn) {
+  if (ensuredDocumentDataTables.has(tableName)) return;
+  const [cols] = await db.query(`SHOW COLUMNS FROM ${tableName} LIKE 'document_data'`);
   if (cols.length === 0) {
     try {
-      await db.query(
-        `ALTER TABLE ${tableName} ADD COLUMN document_name VARCHAR(255) DEFAULT '' AFTER ${afterColumn}`
-      );
+      await db.query(`ALTER TABLE ${tableName} ADD COLUMN document_data MEDIUMTEXT NULL AFTER ${afterColumn}`);
     } catch (error) {
       if (error.code !== 'ER_DUP_FIELDNAME') throw error;
     }
   }
-  ensuredDocumentColumns.add(tableName);
+  ensuredDocumentDataTables.add(tableName);
+}
+
+async function ensureAchievementDocumentColumn(tableName, afterColumn) {
+  if (!ensuredDocumentColumns.has(tableName)) {
+    const [cols] = await db.query(
+      `SHOW COLUMNS FROM ${tableName} LIKE 'document_name'`
+    );
+    if (cols.length === 0) {
+      try {
+        await db.query(
+          `ALTER TABLE ${tableName} ADD COLUMN document_name VARCHAR(255) DEFAULT '' AFTER ${afterColumn}`
+        );
+      } catch (error) {
+        if (error.code !== 'ER_DUP_FIELDNAME') throw error;
+      }
+    }
+    ensuredDocumentColumns.add(tableName);
+  }
+  await ensureAchievementDocumentDataColumn(tableName, 'document_name');
 }
 
 // Helper to resolve normalized faculty_id cleanly
 function resolveFacultyId(req) {
   const raw =
-    req.params.faculty_id ||
-    req.query.faculty_id ||
+    req.params?.faculty_id ||
+    req.query?.faculty_id ||
     req.body?.facultyId ||
     req.user?.username ||
     '';
@@ -230,7 +288,10 @@ exports.getFacultyAchievements = async (req, res) => {
     }
 
     await ensureAchievementDocumentColumn('faculty_publications', 'year');
+    await ensureAchievementDocumentDataColumn('faculty_patents', 'certificate_name');
+    await ensureAchievementDocumentDataColumn('faculty_funding', 'document_name');
     await ensureAchievementDocumentColumn('faculty_research', 'status');
+    await ensureAchievementDocumentDataColumn('faculty_awards', 'certificate_name');
     await ensureUniversityResponsibilityTable();
 
     const [pubs] = await db.query(
@@ -304,11 +365,12 @@ exports.addPublication = async (req, res) => {
     await ensureAchievementDocumentColumn('faculty_publications', 'year');
 
     const yearVal = data.year ? parseInt(data.year, 10) : new Date().getFullYear();
+    const documentData = normalizeAchievementDocumentData(data.documentData);
 
     const [result] = await db.query(`
       INSERT INTO faculty_publications 
-      (faculty_id, academic_year, author, co_author, title_of_paper, journal_conference_name, national_or_international, publication_type, issn_isbn, doi_link, indexing, q_factor, citations, year, document_name)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (faculty_id, academic_year, author, co_author, title_of_paper, journal_conference_name, national_or_international, publication_type, issn_isbn, doi_link, indexing, q_factor, citations, year, document_name, document_data)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `, [
       facultyId,
       data.academicYear || '2026-27',
@@ -324,7 +386,8 @@ exports.addPublication = async (req, res) => {
       data.qFactor || 'Q1',
       data.citations ? parseInt(data.citations, 10) : 0,
       yearVal,
-      (data.documentName || '').trim()
+      (data.documentName || '').trim(),
+      documentData || null
     ]);
 
     const [newRow] = await db.query('SELECT * FROM faculty_publications WHERE id = ?', [result.insertId]);
@@ -335,7 +398,7 @@ exports.addPublication = async (req, res) => {
     });
   } catch (error) {
     console.error('Error adding publication:', error);
-    return res.status(500).json({ success: false, message: 'Failed to save publication to database', error: error.message });
+    return res.status(error.status || 500).json({ success: false, message: error.status ? error.message : 'Failed to save publication to database', error: error.message });
   }
 };
 
@@ -361,10 +424,13 @@ exports.addPatent = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Title, Applicant Name, and Application Number are required.' });
     }
 
+    await ensureAchievementDocumentDataColumn('faculty_patents', 'certificate_name');
+    const documentData = normalizeAchievementDocumentData(data.documentData);
+
     const [result] = await db.query(`
       INSERT INTO faculty_patents
-      (faculty_id, academic_year, applicant_name, co_applicant_name, title, application_number, filed_date, published_date, status, patent_type, certificate_name)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (faculty_id, academic_year, applicant_name, co_applicant_name, title, application_number, filed_date, published_date, status, patent_type, certificate_name, document_data)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `, [
       facultyId,
       data.academicYear || '2026-27',
@@ -376,7 +442,8 @@ exports.addPatent = async (req, res) => {
       data.publishedDate || null,
       data.status || 'Published',
       data.patentType || 'Utility',
-      data.certificateName || ''
+      data.certificateName || '',
+      documentData || null
     ]);
 
     const [newRow] = await db.query('SELECT * FROM faculty_patents WHERE id = ?', [result.insertId]);
@@ -387,7 +454,7 @@ exports.addPatent = async (req, res) => {
     });
   } catch (error) {
     console.error('Error adding patent:', error);
-    return res.status(500).json({ success: false, message: 'Failed to save patent to database', error: error.message });
+    return res.status(error.status || 500).json({ success: false, message: error.status ? error.message : 'Failed to save patent to database', error: error.message });
   }
 };
 
@@ -413,10 +480,13 @@ exports.addFunding = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Project Title, PI, and Agency are required.' });
     }
 
+    await ensureAchievementDocumentDataColumn('faculty_funding', 'document_name');
+    const documentData = normalizeAchievementDocumentData(data.documentData);
+
     const [result] = await db.query(`
       INSERT INTO faculty_funding
-      (faculty_id, academic_year, submission_date, project_title, pi, co_pi, agency, fund_amount, status, document_name)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (faculty_id, academic_year, submission_date, project_title, pi, co_pi, agency, fund_amount, status, document_name, document_data)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `, [
       facultyId,
       data.academicYear || '2026-27',
@@ -427,7 +497,8 @@ exports.addFunding = async (req, res) => {
       data.agency.trim(),
       String(data.fundAmount || '0'),
       data.status || 'Submitted',
-      data.documentName || ''
+      data.documentName || '',
+      documentData || null
     ]);
 
     const [newRow] = await db.query('SELECT * FROM faculty_funding WHERE id = ?', [result.insertId]);
@@ -438,7 +509,7 @@ exports.addFunding = async (req, res) => {
     });
   } catch (error) {
     console.error('Error adding funding:', error);
-    return res.status(500).json({ success: false, message: 'Failed to save funding to database', error: error.message });
+    return res.status(error.status || 500).json({ success: false, message: error.status ? error.message : 'Failed to save funding to database', error: error.message });
   }
 };
 
@@ -469,11 +540,12 @@ exports.addResearch = async (req, res) => {
     }
 
     await ensureAchievementDocumentColumn('faculty_research', 'status');
+    const documentData = normalizeAchievementDocumentData(data.documentData);
 
     const [result] = await db.query(`
       INSERT INTO faculty_research
-      (faculty_id, academic_year, category, scholar_name, usn, research_area, research_date, year, status, document_name)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (faculty_id, academic_year, category, scholar_name, usn, research_area, research_date, year, status, document_name, document_data)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `, [
       facultyId,
       data.academicYear || '2026-27',
@@ -484,7 +556,8 @@ exports.addResearch = async (req, res) => {
       researchDate,
       yearVal,
       data.status || 'Course Work Completion',
-      (data.documentName || '').trim()
+      (data.documentName || '').trim(),
+      documentData || null
     ]);
 
     const [newRow] = await db.query('SELECT * FROM faculty_research WHERE id = ?', [result.insertId]);
@@ -495,7 +568,7 @@ exports.addResearch = async (req, res) => {
     });
   } catch (error) {
     console.error('Error adding research:', error);
-    return res.status(500).json({ success: false, message: 'Failed to save research record to database', error: error.message });
+    return res.status(error.status || 500).json({ success: false, message: error.status ? error.message : 'Failed to save research record to database', error: error.message });
   }
 };
 
@@ -523,10 +596,13 @@ exports.addAward = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Name of the Award and Award Agency are required.' });
     }
 
+    await ensureAchievementDocumentDataColumn('faculty_awards', 'certificate_name');
+    const documentData = normalizeAchievementDocumentData(data.documentData);
+
     const [result] = await db.query(`
       INSERT INTO faculty_awards
-      (faculty_id, academic_year, award_title, conferring_body, description, award_date, recognition_level, certificate_name)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      (faculty_id, academic_year, award_title, conferring_body, description, award_date, recognition_level, certificate_name, document_data)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `, [
       facultyId,
       data.academicYear || '2026-27',
@@ -535,7 +611,8 @@ exports.addAward = async (req, res) => {
       (data.description || '').trim(),
       (data.awardDate || '').trim(),
       data.recognitionLevel || 'National',
-      (data.certificateName || '').trim()
+      (data.certificateName || '').trim(),
+      documentData || null
     ]);
 
     const [newRow] = await db.query('SELECT * FROM faculty_awards WHERE id = ?', [result.insertId]);
@@ -546,7 +623,7 @@ exports.addAward = async (req, res) => {
     });
   } catch (error) {
     console.error('Error adding award:', error);
-    return res.status(500).json({ success: false, message: 'Failed to save award to database', error: error.message });
+    return res.status(error.status || 500).json({ success: false, message: error.status ? error.message : 'Failed to save award to database', error: error.message });
   }
 };
 
@@ -715,17 +792,20 @@ exports.addUniversityResponsibility = async (req, res) => {
       return res.status(400).json({ success: false, message: 'From Date and To Date are required.' });
     }
 
+    const documentData = normalizeAchievementDocumentData(data.documentData);
+
     const [result] = await db.query(`
       INSERT INTO faculty_university_responsibilities
-      (faculty_id, academic_year, responsibility, from_date, to_date, document_name)
-      VALUES (?, ?, ?, ?, ?, ?)
+      (faculty_id, academic_year, responsibility, from_date, to_date, document_name, document_data)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
     `, [
       facultyId,
       data.academicYear || String(new Date().getFullYear()),
       responsibility,
       fromDate,
       toDate,
-      (data.documentName || '').trim()
+      (data.documentName || '').trim(),
+      documentData || null
     ]);
 
     const [newRow] = await db.query(
@@ -739,7 +819,59 @@ exports.addUniversityResponsibility = async (req, res) => {
     });
   } catch (error) {
     console.error('Error adding university responsibility:', error);
-    return res.status(500).json({ success: false, message: 'Failed to save university responsibility', error: error.message });
+    return res.status(error.status || 500).json({ success: false, message: error.status ? error.message : 'Failed to save university responsibility', error: error.message });
+  }
+};
+
+exports.getAchievementDocument = async (req, res) => {
+  try {
+    const section = String(req.params.section || '').trim().toLowerCase();
+    const spec = ACHIEVEMENT_DOCUMENT_SECTIONS[section];
+    if (!spec) {
+      return res.status(400).json({ success: false, message: 'Unsupported achievement section.' });
+    }
+    if (section === 'university-responsibilities') {
+      await ensureUniversityResponsibilityTable();
+    } else if (spec.table === 'faculty_publications') {
+      await ensureAchievementDocumentColumn('faculty_publications', 'year');
+    } else if (spec.table === 'faculty_research') {
+      await ensureAchievementDocumentColumn('faculty_research', 'status');
+    } else {
+      await ensureAchievementDocumentDataColumn(spec.table, spec.nameColumn);
+    }
+
+    const dbId = parseInt(String(req.params.id || '').replace(spec.prefix, ''), 10);
+    if (!Number.isInteger(dbId) || dbId <= 0) {
+      return res.status(400).json({ success: false, message: 'Invalid achievement record ID.' });
+    }
+
+    const [rows] = await db.query(
+      `SELECT faculty_id, ${spec.nameColumn} AS document_name, document_data
+       FROM ${spec.table}
+       WHERE id = ?
+       LIMIT 1`,
+      [dbId]
+    );
+    if (rows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Achievement record not found.' });
+    }
+
+    const row = rows[0];
+    if (
+      req.user?.role === 'faculty' &&
+      String(row.faculty_id || '').trim().toUpperCase() !== String(req.user.username || '').trim().toUpperCase()
+    ) {
+      return res.status(403).json({ success: false, message: 'Access denied for this achievement document.' });
+    }
+
+    return res.json({
+      success: true,
+      documentName: row.document_name || '',
+      documentData: row.document_data || '',
+    });
+  } catch (error) {
+    console.error('Error loading achievement document:', error);
+    return res.status(500).json({ success: false, message: 'Failed to load achievement document.' });
   }
 };
 

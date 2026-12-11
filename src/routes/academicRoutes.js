@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const academicController = require('../controllers/academicController');
 const facultyAchievementsController = require('../controllers/facultyAchievementsController');
+const facultySubjectResourcesController = require('../controllers/facultySubjectResourcesController');
 const verifyToken = require('../middleware/auth');
 const cis = require('../controllers/cisController');
 router.get('/cis/notifications', verifyToken, cis.faculty, cis.notifications);
@@ -55,8 +56,15 @@ router.get('/faculty-attendance-report', verifyToken, academicController.getFacu
 router.post('/faculty-attendance', verifyToken, academicController.submitFacultyAttendance);
 router.post('/faculty-ia-marks', verifyToken, academicController.submitFacultyIaMarks);
 
+// Subject Resources: IA Question Papers, VTU Question Papers, Study Materials
+router.get('/faculty-subject-resources', verifyToken, facultySubjectResourcesController.listSubjectResources);
+router.post('/faculty-subject-resources', verifyToken, facultySubjectResourcesController.addSubjectResource);
+router.get('/faculty-subject-resources/:id/file', verifyToken, facultySubjectResourcesController.getSubjectResourceFile);
+router.delete('/faculty-subject-resources/:id', verifyToken, facultySubjectResourcesController.deleteSubjectResource);
+
 // Faculty Achievements & Professional Portfolio (All 7 dynamic pill tabs)
 router.get('/faculty-achievements', facultyAchievementsController.getFacultyAchievements);
+router.get('/faculty-achievements/:section/:id/document', facultyAchievementsController.getAchievementDocument);
 router.get('/faculty-achievements/:faculty_id', facultyAchievementsController.getFacultyAchievements);
 
 // 1. Publications
