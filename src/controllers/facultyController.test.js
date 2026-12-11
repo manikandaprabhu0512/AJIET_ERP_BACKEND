@@ -18,11 +18,15 @@ test('faculty registration and profile fetching preserve the updated form contra
       return [{ insertId: 123 }];
     },
   };
+  const existingFaculty = [];
+  const existingMobiles = [];
   const db = {
     getConnection: async () => connection,
-    query: async (sql) => {
+    query: async (sql, params) => {
       if (sql.includes('FROM departments')) return [[{ dept_code: 'BH' }]];
       if (sql.includes('FROM faculty_profiles')) return [[{ registration_data: JSON.stringify(saved), profile_photo_public_id: 'photo' }]];
+      if (sql.includes('FROM faculty') && sql.includes('REPLACE(REPLACE')) return [existingMobiles];
+      if (sql.includes('FROM faculty')) return [existingFaculty];
       return [[]];
     },
   };
@@ -46,6 +50,7 @@ test('faculty registration and profile fetching preserve the updated form contra
   await exports.registerFaculty({ files, body: {
     facultyId: 'BH0001', fullName: 'Test Faculty', email: 'test@example.com', title: 'Dr.',
     department: 'Basic Science and Humanities (Others)', designation: 'Assistant Professor',
+    mobile: '+91 9876543210',
     pgStream: 'Science', pgCourse: 'Manual PG course', ugCourse: 'Manual UG course', phdCourse: 'Manual PhD course',
     vidwanId: 'VID123', aicteId: 'AICTE123', vtuId: '', teachingExpLecturerAsstProf: '', industryExpYears: '',
     teachingExpProf: '2.5', declarationAccepted: true, awards: 'obsolete', licInstitutionName: 'obsolete',
@@ -257,4 +262,98 @@ test('changePassword validates current password and updates user and faculty has
   assert.equal(updatedQueries.length, 2);
   assert.deepEqual(Array.from(updatedQueries[0].values), ['hashed:NewPassword1!', 7]);
   assert.deepEqual(Array.from(updatedQueries[1].values), ['hashed:NewPassword1!', 'EC0001']);
+});
+
+test('registerFaculty validates Indian 10-digit mobile, email format, and rejects duplicate mobile or email', async () => {
+  const existingUsers = [];
+  const existingMobiles = [];
+  const connection = {
+    beginTransaction: async () => {},
+    commit: async () => {},
+    rollback: async () => {},
+    release() {},
+    query: async () => [{ insertId: 55 }],
+  };
+  const db = {
+    getConnection: async () => connection,
+    query: async (sql, params) => {
+      if (sql.includes('FROM departments')) return [[{ dept_code: 'EC' }]];
+      if (sql.includes('FROM users WHERE UPPER(username)')) {
+        const hit = existingUsers.find((u) => u.username === params[0] || u.email === params[1]);
+        return [hit ? [hit] : []];
+      }
+      if (sql.includes('REPLACE(REPLACE')) {
+        const hit = existingMobiles.find((m) => params[0].includes(m));
+        return [hit ? [{ faculty_id: 'EC0099' }] : []];
+      }
+      if (sql.includes('FROM faculty')) return [[]];
+      return [[]];
+    },
+  };
+  const exports = {};
+  const dependencies = {
+    bcryptjs: { hash: async () => 'hash' },
+    '../config/db': db,
+    '../services/facultyExperience': require('../services/facultyExperience'),
+    '../services/facultyRegistration': require('../services/facultyRegistration'),
+    '../services/registrationImages': {
+      RegistrationImageError: class extends Error {},
+      uploadRegistrationImages: async () => ['p1', 's1'],
+      deleteRegistrationImages: async () => {},
+      getProfilePhotoUrl: () => 'url',
+    },
+  };
+  vm.runInNewContext(
+    fs.readFileSync(path.join(__dirname, 'facultyController.js'), 'utf8'),
+    { exports, require: (name) => dependencies[name], console },
+  );
+
+  const makeRes = () => ({
+    code: 200,
+    body: null,
+    status(c) { this.code = c; return this; },
+    json(b) { this.body = b; return this; },
+    set() {},
+  });
+
+  const baseBody = {
+    facultyId: 'EC0010',
+    fullName: 'Nikhil Rao',
+    email: 'nikhil@ajiet.edu.in',
+    title: 'Prof.',
+    department: 'Electronics & Communication Engineering',
+    designation: 'Assistant Professor',
+    mobile: '+91 9876543210',
+    pgStream: 'Engineering & Technology',
+    pgCourse: 'M.Tech',
+    ugCourse: 'B.E.',
+    declarationAccepted: true,
+  };
+
+  // Invalid email
+  const badEmailRes = makeRes();
+  await exports.registerFaculty({ files: {}, body: { ...baseBody, email: 'invalid@domain' } }, badEmailRes);
+  assert.equal(badEmailRes.code, 400);
+  assert.match(badEmailRes.body.message, /valid email/);
+
+  // Non-10-digit Indian phone
+  const badPhoneRes = makeRes();
+  await exports.registerFaculty({ files: {}, body: { ...baseBody, mobile: '+91 987654321' } }, badPhoneRes);
+  assert.equal(badPhoneRes.code, 400);
+  assert.match(badPhoneRes.body.message, /Indian phone numbers must contain 10 digits/);
+
+  // Duplicate mobile number
+  existingMobiles.push('+919876543210');
+  const dupPhoneRes = makeRes();
+  await exports.registerFaculty({ files: {}, body: baseBody }, dupPhoneRes);
+  assert.equal(dupPhoneRes.code, 409);
+  assert.match(dupPhoneRes.body.message, /mobile number is already registered/);
+  existingMobiles.length = 0;
+
+  // Duplicate email
+  existingUsers.push({ username: 'EC0005', email: 'nikhil@ajiet.edu.in' });
+  const dupEmailRes = makeRes();
+  await exports.registerFaculty({ files: {}, body: baseBody }, dupEmailRes);
+  assert.equal(dupEmailRes.code, 409);
+  assert.match(dupEmailRes.body.message, /email address is already registered/);
 });
