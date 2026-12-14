@@ -44,7 +44,12 @@ async function sendFirstLoginOtp(email, otp, { username = 'AJIET user' } = {}) {
         logoUrl: resolveMailLogoUrl(process.env.MAIL_LOGO_URL),
       }),
     });
-  } catch {
+  } catch (cause) {
+    // Log diagnostic codes only: SMTP messages can contain account addresses.
+    console.error('OTP email delivery failed:', {
+      code: /^[A-Z0-9_]+$/.test(cause.code || '') ? cause.code : 'EMAIL_DELIVERY_ERROR',
+      responseCode: Number(cause.responseCode) || undefined,
+    });
     const error = new Error('Unable to send the verification email. Please try again later or contact the administrator.');
     error.status = 503;
     throw error;
