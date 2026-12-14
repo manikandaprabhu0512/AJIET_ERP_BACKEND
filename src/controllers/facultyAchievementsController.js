@@ -1,3 +1,4 @@
+const localFiles = require('../services/localFiles');
 const db = require('../config/db');
 
 // Helper to format publication row to frontend camelCase
@@ -195,7 +196,7 @@ const ACHIEVEMENT_DOCUMENT_SECTIONS = {
 const MAX_DOCUMENT_DATA_CHARS = 4.5 * 1024 * 1024;
 const ALLOWED_DOCUMENT_DATA_URL = /^data:(image\/(?:jpeg|png|webp|gif)|application\/pdf|application\/msword|application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.document);base64,[A-Za-z0-9+/=]+$/i;
 
-function normalizeAchievementDocumentData(rawValue) {
+async function normalizeAchievementDocumentData(rawValue, req) {
   if (rawValue === undefined || rawValue === null || rawValue === '') return '';
   if (typeof rawValue !== 'string') {
     throw Object.assign(new Error('Invalid achievement document payload.'), { status: 400 });
@@ -208,7 +209,7 @@ function normalizeAchievementDocumentData(rawValue) {
   if (!ALLOWED_DOCUMENT_DATA_URL.test(trimmed)) {
     throw Object.assign(new Error('Unsupported document format. Upload a JPEG, PNG, WebP, PDF, DOC, or DOCX file.'), { status: 400 });
   }
-  return trimmed;
+  return localFiles.saveDataUrl(trimmed, "faculty/achievements", req);
 }
 
 const ensuredDocumentColumns = new Set();
@@ -365,7 +366,7 @@ exports.addPublication = async (req, res) => {
     await ensureAchievementDocumentColumn('faculty_publications', 'year');
 
     const yearVal = data.year ? parseInt(data.year, 10) : new Date().getFullYear();
-    const documentData = normalizeAchievementDocumentData(data.documentData);
+    const documentData = await normalizeAchievementDocumentData(data.documentData, req);
 
     const [result] = await db.query(`
       INSERT INTO faculty_publications 
@@ -389,6 +390,7 @@ exports.addPublication = async (req, res) => {
       (data.documentName || '').trim(),
       documentData || null
     ]);
+    if (req.localUploads) req.localUploads = req.localUploads.filter(key => key !== documentData);
 
     const [newRow] = await db.query('SELECT * FROM faculty_publications WHERE id = ?', [result.insertId]);
     return res.status(201).json({
@@ -406,7 +408,9 @@ exports.deletePublication = async (req, res) => {
   try {
     const rawId = req.params.id;
     const dbId = parseInt(rawId.replace(/^PUB-/, ''), 10);
+    const [[attachment]] = await db.query('SELECT document_data FROM faculty_publications WHERE id = ?', [dbId]);
     await db.query('DELETE FROM faculty_publications WHERE id = ?', [dbId]);
+    await localFiles.remove(attachment?.document_data);
     return res.json({ success: true, message: 'Publication deleted successfully.' });
   } catch (error) {
     console.error('Error deleting publication:', error);
@@ -425,7 +429,7 @@ exports.addPatent = async (req, res) => {
     }
 
     await ensureAchievementDocumentDataColumn('faculty_patents', 'certificate_name');
-    const documentData = normalizeAchievementDocumentData(data.documentData);
+    const documentData = await normalizeAchievementDocumentData(data.documentData, req);
 
     const [result] = await db.query(`
       INSERT INTO faculty_patents
@@ -445,6 +449,7 @@ exports.addPatent = async (req, res) => {
       data.certificateName || '',
       documentData || null
     ]);
+    if (req.localUploads) req.localUploads = req.localUploads.filter(key => key !== documentData);
 
     const [newRow] = await db.query('SELECT * FROM faculty_patents WHERE id = ?', [result.insertId]);
     return res.status(201).json({
@@ -462,7 +467,9 @@ exports.deletePatent = async (req, res) => {
   try {
     const rawId = req.params.id;
     const dbId = parseInt(rawId.replace(/^PAT-/, ''), 10);
+    const [[attachment]] = await db.query('SELECT document_data FROM faculty_patents WHERE id = ?', [dbId]);
     await db.query('DELETE FROM faculty_patents WHERE id = ?', [dbId]);
+    await localFiles.remove(attachment?.document_data);
     return res.json({ success: true, message: 'Patent deleted successfully.' });
   } catch (error) {
     console.error('Error deleting patent:', error);
@@ -481,7 +488,7 @@ exports.addFunding = async (req, res) => {
     }
 
     await ensureAchievementDocumentDataColumn('faculty_funding', 'document_name');
-    const documentData = normalizeAchievementDocumentData(data.documentData);
+    const documentData = await normalizeAchievementDocumentData(data.documentData, req);
 
     const [result] = await db.query(`
       INSERT INTO faculty_funding
@@ -500,6 +507,7 @@ exports.addFunding = async (req, res) => {
       data.documentName || '',
       documentData || null
     ]);
+    if (req.localUploads) req.localUploads = req.localUploads.filter(key => key !== documentData);
 
     const [newRow] = await db.query('SELECT * FROM faculty_funding WHERE id = ?', [result.insertId]);
     return res.status(201).json({
@@ -517,7 +525,9 @@ exports.deleteFunding = async (req, res) => {
   try {
     const rawId = req.params.id;
     const dbId = parseInt(rawId.replace(/^FUND-/, ''), 10);
+    const [[attachment]] = await db.query('SELECT document_data FROM faculty_funding WHERE id = ?', [dbId]);
     await db.query('DELETE FROM faculty_funding WHERE id = ?', [dbId]);
+    await localFiles.remove(attachment?.document_data);
     return res.json({ success: true, message: 'Funding record deleted successfully.' });
   } catch (error) {
     console.error('Error deleting funding:', error);
@@ -540,7 +550,7 @@ exports.addResearch = async (req, res) => {
     }
 
     await ensureAchievementDocumentColumn('faculty_research', 'status');
-    const documentData = normalizeAchievementDocumentData(data.documentData);
+    const documentData = await normalizeAchievementDocumentData(data.documentData, req);
 
     const [result] = await db.query(`
       INSERT INTO faculty_research
@@ -559,6 +569,7 @@ exports.addResearch = async (req, res) => {
       (data.documentName || '').trim(),
       documentData || null
     ]);
+    if (req.localUploads) req.localUploads = req.localUploads.filter(key => key !== documentData);
 
     const [newRow] = await db.query('SELECT * FROM faculty_research WHERE id = ?', [result.insertId]);
     return res.status(201).json({
@@ -576,7 +587,9 @@ exports.deleteResearch = async (req, res) => {
   try {
     const rawId = req.params.id;
     const dbId = parseInt(rawId.replace(/^RES-/, ''), 10);
+    const [[attachment]] = await db.query('SELECT document_data FROM faculty_research WHERE id = ?', [dbId]);
     await db.query('DELETE FROM faculty_research WHERE id = ?', [dbId]);
+    await localFiles.remove(attachment?.document_data);
     return res.json({ success: true, message: 'Research record deleted successfully.' });
   } catch (error) {
     console.error('Error deleting research:', error);
@@ -597,7 +610,7 @@ exports.addAward = async (req, res) => {
     }
 
     await ensureAchievementDocumentDataColumn('faculty_awards', 'certificate_name');
-    const documentData = normalizeAchievementDocumentData(data.documentData);
+    const documentData = await normalizeAchievementDocumentData(data.documentData, req);
 
     const [result] = await db.query(`
       INSERT INTO faculty_awards
@@ -614,6 +627,7 @@ exports.addAward = async (req, res) => {
       (data.certificateName || '').trim(),
       documentData || null
     ]);
+    if (req.localUploads) req.localUploads = req.localUploads.filter(key => key !== documentData);
 
     const [newRow] = await db.query('SELECT * FROM faculty_awards WHERE id = ?', [result.insertId]);
     return res.status(201).json({
@@ -631,7 +645,9 @@ exports.deleteAward = async (req, res) => {
   try {
     const rawId = req.params.id;
     const dbId = parseInt(rawId.replace(/^AWD-/, ''), 10);
+    const [[attachment]] = await db.query('SELECT document_data FROM faculty_awards WHERE id = ?', [dbId]);
     await db.query('DELETE FROM faculty_awards WHERE id = ?', [dbId]);
+    await localFiles.remove(attachment?.document_data);
     return res.json({ success: true, message: 'Award deleted successfully.' });
   } catch (error) {
     console.error('Error deleting award:', error);
@@ -792,7 +808,7 @@ exports.addUniversityResponsibility = async (req, res) => {
       return res.status(400).json({ success: false, message: 'From Date and To Date are required.' });
     }
 
-    const documentData = normalizeAchievementDocumentData(data.documentData);
+    const documentData = await normalizeAchievementDocumentData(data.documentData, req);
 
     const [result] = await db.query(`
       INSERT INTO faculty_university_responsibilities
@@ -807,6 +823,7 @@ exports.addUniversityResponsibility = async (req, res) => {
       (data.documentName || '').trim(),
       documentData || null
     ]);
+    if (req.localUploads) req.localUploads = req.localUploads.filter(key => key !== documentData);
 
     const [newRow] = await db.query(
       'SELECT * FROM faculty_university_responsibilities WHERE id = ?',
@@ -867,7 +884,7 @@ exports.getAchievementDocument = async (req, res) => {
     return res.json({
       success: true,
       documentName: row.document_name || '',
-      documentData: row.document_data || '',
+      documentData: await localFiles.dataUrl(row.document_data),
     });
   } catch (error) {
     console.error('Error loading achievement document:', error);
@@ -880,7 +897,9 @@ exports.deleteUniversityResponsibility = async (req, res) => {
     await ensureUniversityResponsibilityTable();
     const rawId = req.params.id;
     const dbId = parseInt(String(rawId).replace(/^UR-/, ''), 10);
+    const [[attachment]] = await db.query('SELECT document_data FROM faculty_university_responsibilities WHERE id = ?', [dbId]);
     await db.query('DELETE FROM faculty_university_responsibilities WHERE id = ?', [dbId]);
+    await localFiles.remove(attachment?.document_data);
     return res.json({ success: true, message: 'University Responsibility deleted successfully.' });
   } catch (error) {
     console.error('Error deleting university responsibility:', error);

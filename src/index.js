@@ -37,6 +37,11 @@ app.get('/api/health', (req, res) => {
   });
 });
 
+const localFiles = require('./services/localFiles');
+app.get('/api/uploads/file', localFiles.serve);
+app.use(localFiles.cleanupFailedUploads);
+app.use('/uploads/branding', express.static(require('node:path').join(localFiles.root(), 'branding'), { dotfiles: 'deny' }));
+
 // Mount Routes
 app.use('/api/auth', authRoutes);
 app.use('/api/academic', academicRoutes);

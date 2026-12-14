@@ -1,5 +1,5 @@
-const cloudinary = require("cloudinary").v2;
-const { randomUUID, createHash } = require("node:crypto");
+const local = require("./localFiles");
+const { createHash } = require("node:crypto");
 const { extractCisFile, VERSION } = require("./cisExtraction");
 const { buildCisDocx, validateDocx } = require("./cisDocx");
 const validId = (id) => {
@@ -32,30 +32,9 @@ function createCisWorkflow(
   }
   async function readSource(source) {
     if (storage?.read) return storage.read(parse(source.asset_json));
-    configure();
-    const url = cloudinary.utils.private_download_url(
-      parse(source.asset_json).publicId,
-      "",
-      {
-        resource_type: "raw",
-        type: "authenticated",
-        expires_at: Math.floor(Date.now() / 1000) + 300,
-      },
-    );
-    const response = await fetch(url, { signal: AbortSignal.timeout(30000) });
-    if (
-      !response.ok ||
-      Number(response.headers.get("content-length")) > 5 * 1024 * 1024
-    )
-      throw fail(
-        "Unable to retrieve the saved syllabus. Please attach it again.",
-        502,
-      );
-    const buffer = Buffer.from(await response.arrayBuffer());
-    if (buffer.length > 5 * 1024 * 1024)
-      throw fail("The saved syllabus exceeds 5 MB.");
-    return buffer;
+    return local.read(parse(source.asset_json).publicId);
   }
+
   function ensure() {
     return (ready ||= db
       .query(
@@ -76,60 +55,14 @@ function createCisWorkflow(
         throw e;
       }));
   }
-  function configure() {
-    const e = process.env;
-    if (
-      !e.cloudinary_cloud_name ||
-      !e.cloudinary_api_key ||
-      !e.cloudinary_api_secret
-    )
-      throw fail("Document storage is not configured.", 503);
-    cloudinary.config({
-      cloud_name: e.cloudinary_cloud_name,
-      api_key: e.cloudinary_api_key,
-      api_secret: e.cloudinary_api_secret,
-      secure: true,
-    });
-  }
   async function upload(file, folder) {
     if (storage) return storage.upload(file, folder);
-    configure();
-    return new Promise((resolve, reject) => {
-      const stream = cloudinary.uploader.upload_stream(
-        {
-          public_id:
-            "ajiet-erp/cis/" +
-            folder +
-            "/" +
-            randomUUID() +
-            (/\.docx$/i.test(file.originalname)
-              ? ".docx"
-              : /\.txt$/i.test(file.originalname)
-                ? ".txt"
-                : ".pdf"),
-          resource_type: "raw",
-          type: "authenticated",
-          overwrite: false,
-          timeout: 30000,
-        },
-        (e, r) =>
-          e
-            ? reject(
-                fail("Unable to upload the document. Please try again.", 502),
-              )
-            : resolve({ publicId: r.public_id, resourceType: "raw" }),
-      );
-      stream.on("error", reject);
-      stream.end(file.buffer);
-    });
+    const mime = file.mimetype || (/\.docx$/i.test(file.originalname) ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' : /\.txt$/i.test(file.originalname) ? 'text/plain' : 'application/pdf');
+    return {publicId: await local.save(file.buffer, `cis/${folder}`, mime), resourceType:'raw'};
   }
   async function remove(asset) {
     if (storage) return storage.remove(asset);
-    configure();
-    await cloudinary.uploader.destroy(asset.publicId, {
-      resource_type: "raw",
-      type: "authenticated",
-    });
+    return local.remove(asset.publicId);
   }
   async function subject(faculty, id, runner = db, lock = false) {
     if (!Number.isSafeInteger(Number(id)) || Number(id) < 1)
@@ -387,13 +320,7 @@ function createCisWorkflow(
         throw fail("You cannot access this CIS.", 403);
       const asset = parse(row.asset_json);
       if (storage) return storage.sign(asset);
-      configure();
-      return cloudinary.utils.private_download_url(asset.publicId, "", {
-        resource_type: "raw",
-        type: "authenticated",
-        expires_at: Math.floor(Date.now() / 1000) + 300,
-        attachment: true,
-      });
+      return local.url(asset.publicId, true);
     },
     async review(hodId, id, input) {
       validId(id);
