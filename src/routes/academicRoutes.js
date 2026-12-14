@@ -58,6 +58,7 @@ router.post('/faculty-ia-marks', verifyToken, academicController.submitFacultyIa
 
 // Subject Resources: IA Question Papers, VTU Question Papers, Study Materials
 router.get('/faculty-subject-resources', verifyToken, facultySubjectResourcesController.listSubjectResources);
+router.get('/faculty-ia-templates/:kind', verifyToken, require('../controllers/iaTemplatesController').download);
 router.post('/faculty-subject-resources', verifyToken, facultySubjectResourcesController.addSubjectResource);
 router.get('/faculty-subject-resources/:id/file', verifyToken, facultySubjectResourcesController.getSubjectResourceFile);
 router.delete('/faculty-subject-resources/:id', verifyToken, facultySubjectResourcesController.deleteSubjectResource);

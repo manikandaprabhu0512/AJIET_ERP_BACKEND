@@ -55,7 +55,7 @@ function buildController() {
   const exports = {};
   vm.runInNewContext(
     fs.readFileSync(path.join(__dirname, 'facultySubjectResourcesController.js'), 'utf8'),
-    { exports, require: (name) => (name === '../config/db' ? db : require(name)), console },
+    { exports, Buffer, require: (name) => (name === '../config/db' ? db : require(name)), console },
   );
   return { exports };
 }
@@ -72,6 +72,7 @@ function makeRes() {
 test('subject resources support uploading, listing without heavy data, viewing file, and deleting', async () => {
   const { exports } = buildController();
   const samplePdf = 'data:application/pdf;base64,JVBERi0xLjQK';
+  const sampleDocx = 'data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64,' + fs.readFileSync(path.join(__dirname,'../../templates/ia/questionPaper.docx')).toString('base64');
 
   const badCat = makeRes();
   await exports.addSubjectResource({
@@ -80,7 +81,7 @@ test('subject resources support uploading, listing without heavy data, viewing f
       subjectCode: '25EC31',
       category: 'invalid_category',
       title: 'Test',
-      fileName: 'ia1.pdf',
+      fileName: 'ia1.docx',
       fileData: samplePdf,
     },
   }, badCat);
@@ -98,9 +99,9 @@ test('subject resources support uploading, listing without heavy data, viewing f
       category: 'ia_question_papers',
       title: 'IA 1 Question Paper',
       subLabel: 'IA 1',
-      fileName: 'ia1.pdf',
+      fileName: 'ia1.docx',
       fileSize: 1200,
-      fileData: samplePdf,
+      fileData: sampleDocx,
     },
   }, created);
   assert.equal(created.code, 201);
@@ -128,8 +129,8 @@ test('subject resources support uploading, listing without heavy data, viewing f
     params: { id: '1' },
   }, fileRes);
   assert.equal(fileRes.code, 200);
-  assert.equal(fileRes.body.fileName, 'ia1.pdf');
-  assert.equal(fileRes.body.fileData, samplePdf);
+  assert.equal(fileRes.body.fileName, 'ia1.docx');
+  assert.equal(fileRes.body.fileData, sampleDocx);
 
   const delRes = makeRes();
   await exports.deleteSubjectResource({

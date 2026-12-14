@@ -165,6 +165,13 @@ exports.addSubjectResource = async (req, res) => {
     }
 
     const mimeType = dataMatch[1];
+    if (category === 'ia_question_papers') {
+      if (!/\.docx$/i.test(fileName) || mimeType !== 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') {
+        return res.status(400).json({message:'Upload the completed IA document in DOCX format.'});
+      }
+      try { require('../services/cisDocx').validateDocx(Buffer.from(fileData.split(',')[1], 'base64')); }
+      catch (error) { return res.status(400).json({message:error.message}); }
+    }
 
     const [insertResult] = await db.query(
       `INSERT INTO faculty_subject_resources (

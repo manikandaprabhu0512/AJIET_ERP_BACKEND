@@ -6,6 +6,7 @@ const authRoutes = require('./routes/authRoutes');
 const academicRoutes = require('./routes/academicRoutes');
 
 const app = express();
+require('./config/proxy').configureProxy(app);
 const PORT = process.env.PORT || 5000;
 
 // Middleware
