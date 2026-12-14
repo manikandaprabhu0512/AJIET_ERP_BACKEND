@@ -1,6 +1,15 @@
 const nodemailer = require('nodemailer');
 const { otpEmailTemplate } = require('./otpEmailTemplate');
 
+function resolveMailLogoUrl(value = '') {
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'https:' || url.username || url.password ||
+        ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) return '';
+    return url.href;
+  } catch { return ''; }
+}
+
 async function sendFirstLoginOtp(email, otp, { username = 'AJIET user' } = {}) {
   const user = process.env.SMTP_USER;
   const pass = process.env.SMTP_PASS;
@@ -32,7 +41,7 @@ async function sendFirstLoginOtp(email, otp, { username = 'AJIET user' } = {}) {
         username,
         recipientEmail: email,
         loginUrl: new URL('/login', process.env.CLIENT_URL || 'http://localhost:5174').href,
-        logoUrl: process.env.MAIL_LOGO_URL || '',
+        logoUrl: resolveMailLogoUrl(process.env.MAIL_LOGO_URL),
       }),
     });
   } catch {
@@ -42,4 +51,4 @@ async function sendFirstLoginOtp(email, otp, { username = 'AJIET user' } = {}) {
   } finally { transport.close(); }
 }
 
-module.exports = { sendFirstLoginOtp };
+module.exports = { sendFirstLoginOtp, resolveMailLogoUrl };

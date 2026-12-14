@@ -89,7 +89,10 @@ function makeRes() {
   };
 }
 
-test('achievement document upload persists document_data and serves it via getAchievementDocument', async () => {
+test('achievement document upload persists document_data and serves it via getAchievementDocument', async (t) => {
+  const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'ajiet-achievement-'));
+  process.env.UPLOAD_DIR = root;
+  t.after(() => fs.rmSync(root, {recursive:true, force:true}));
   const { exports } = buildAchievementsController();
   const sampleDataUrl = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD=';
 
@@ -136,5 +139,6 @@ test('achievement document upload persists document_data and serves it via getAc
   }, docRes);
   assert.equal(docRes.code, 200);
   assert.equal(docRes.body.documentName, 'test_image_11.jpg');
-  assert.equal(docRes.body.documentData, sampleDataUrl);
+  assert.equal(docRes.body.documentData, 'data:image/jpeg;base64,' + Buffer.from(sampleDataUrl.split(',')[1], 'base64').toString('base64'));
+  assert.equal(fs.readdirSync(path.join(root, 'faculty/achievements')).length, 1);
 });
