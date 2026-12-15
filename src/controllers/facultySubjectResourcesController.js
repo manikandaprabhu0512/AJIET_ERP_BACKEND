@@ -1,4 +1,36 @@
+const fs = require('fs');
+const path = require('path');
 const db = require('../config/db');
+
+const ASSETS_DIR = path.join(__dirname, '..', 'assets');
+const TEMPLATE_FILE_MAP = {
+  questionPaper: {
+    baseNames: ['ia-question-paper-template', 'QP'],
+    downloadLabel: 'Question_Paper',
+  },
+  scheme: {
+    baseNames: ['ia-scheme-template', 'QP -SCHEME', 'QP - SCHEME'],
+    downloadLabel: 'Scheme',
+  },
+  scrutiny: {
+    baseNames: ['ia-scrutiny-template', 'QP - SCRUTINY', 'QP -SCRUTINY'],
+    downloadLabel: 'Scrutiny',
+  },
+  assessment: {
+    baseNames: ['ia-assessment-template', 'QP -ASSESSMENT', 'QP - ASSESSMENT'],
+    downloadLabel: 'Assessment',
+  },
+};
+const TEMPLATE_EXTENSIONS = ['.docx', '.doc', '.pdf', '.xlsx', '.xls', '.pptx', '.ppt'];
+const MIME_BY_EXT = {
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.doc': 'application/msword',
+  '.pdf': 'application/pdf',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.xls': 'application/vnd.ms-excel',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  '.ppt': 'application/vnd.ms-powerpoint',
+};
 
 const ALLOWED_CATEGORIES = new Set([
   'ia_question_papers',
@@ -274,5 +306,62 @@ exports.deleteSubjectResource = async (req, res) => {
   } catch (error) {
     console.error('Error deleting subject resource:', error);
     return res.status(500).json({ message: 'Failed to delete resource.' });
+  }
+};
+
+function findTemplateFile(baseNames) {
+  if (!fs.existsSync(ASSETS_DIR)) return null;
+  const files = fs.readdirSync(ASSETS_DIR);
+  for (const baseName of baseNames) {
+    for (const ext of TEMPLATE_EXTENSIONS) {
+      const targetLower = `${baseName}${ext}`.toLowerCase();
+      const matched = files.find((name) => name.toLowerCase() === targetLower);
+      if (matched) {
+        return {
+          fullPath: path.join(ASSETS_DIR, matched),
+          ext,
+          fileName: matched,
+        };
+      }
+    }
+  }
+  return null;
+}
+
+exports.downloadResourceTemplate = async (req, res) => {
+  try {
+    const templateKey = String(req.params.templateKey || '').trim();
+    const entry = TEMPLATE_FILE_MAP[templateKey];
+    if (!entry) {
+      return res.status(400).json({ message: 'Unknown template type requested.' });
+    }
+
+    const found = findTemplateFile(entry.baseNames);
+    if (!found) {
+      return res.status(404).json({
+        message: `Template file not found. Place "${entry.baseNames[0]}.docx" in backend/src/assets/.`,
+      });
+    }
+
+    const subjectCode = String(req.query?.subjectCode || '')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9_-]/g, '');
+    const iaType = String(req.query?.iaType || '')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9_-]/g, '');
+
+    const parts = [subjectCode, iaType, entry.downloadLabel, 'Format'].filter(Boolean);
+    const downloadName = `${parts.join('_')}${found.ext}`;
+    const mime = MIME_BY_EXT[found.ext] || 'application/octet-stream';
+
+    res.setHeader('Content-Type', mime);
+    res.setHeader('Content-Disposition', `attachment; filename="${downloadName}"`);
+    res.setHeader('Cache-Control', 'no-store');
+    return res.sendFile(found.fullPath);
+  } catch (error) {
+    console.error('Error serving subject resource template:', error);
+    return res.status(500).json({ message: 'Failed to download template format.' });
   }
 };

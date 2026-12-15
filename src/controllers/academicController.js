@@ -958,6 +958,253 @@ exports.createCurriculumSubject = async (req, res) => {
   }
 };
 
+exports.bulkImportCurriculumSubjects = async (req, res) => {
+  let connection;
+  try {
+    if (req.user?.role !== "hod") {
+      return res.status(403).json({
+        message: "Only the HOD can bulk import curriculum subjects.",
+      });
+    }
+
+    const hodId = String(req.user.username || req.user.id || "")
+      .trim()
+      .toUpperCase();
+    const [[hod]] = await db.query(
+      `SELECT dept_code FROM faculty
+       WHERE UPPER(faculty_id) = ? AND is_hod = TRUE
+       LIMIT 1`,
+      [hodId],
+    );
+
+    const deptCode = String(req.body.deptCode || "")
+      .trim()
+      .toUpperCase();
+    if (!hod || hod.dept_code !== deptCode) {
+      return res.status(403).json({
+        message: "You can only import subject schemas for your own department.",
+      });
+    }
+
+    const rows = Array.isArray(req.body.rows) ? req.body.rows : [];
+    if (rows.length === 0) {
+      return res.status(400).json({
+        message: "The uploaded Excel sheet contains no subject rows.",
+      });
+    }
+    if (rows.length > 500) {
+      return res.status(400).json({
+        message: "Please upload 500 or fewer subject rows per batch.",
+      });
+    }
+
+    connection = await db.getConnection();
+    await ensureCurriculumTeachingHoursColumn(connection);
+    await connection.beginTransaction();
+
+    let inserted = 0;
+    let updated = 0;
+    const errors = [];
+    const schemesTouched = new Set();
+
+    for (let idx = 0; idx < rows.length; idx += 1) {
+      const item = rows[idx] || {};
+      const rowNum = Number(item.rowNumber) || idx + 2;
+      const schemeYear = String(item.schemeYear ?? "").trim();
+      const semester = Number(item.semester);
+      const subjectCode = String(item.subjectCode ?? "")
+        .trim()
+        .toUpperCase();
+      const subjectName = String(item.subjectName ?? "").trim();
+      const rawCat = String(item.subjectCategory ?? "").trim();
+      const subjectCategory =
+        subjectCategories.find(
+          (cat) => cat.toLowerCase() === rawCat.toLowerCase(),
+        ) || "";
+      const teachingHours = normalizeLtpsTeachingHours(
+        String(item.teachingHours ?? "").replace(/\s*-\s*/g, ":"),
+      );
+      const credits = Number(item.credits);
+
+      if (!/^\d{2}$/.test(schemeYear)) {
+        errors.push({
+          row: rowNum,
+          subjectCode,
+          message: `Row ${rowNum}: Scheme Year "${schemeYear}" must be 2 digits (e.g. 25).`,
+        });
+        continue;
+      }
+      if (!Number.isInteger(semester) || semester < 1 || semester > 8) {
+        errors.push({
+          row: rowNum,
+          subjectCode,
+          message: `Row ${rowNum}: Semester must be between 1 and 8.`,
+        });
+        continue;
+      }
+      if (!/^[A-Z0-9][A-Z0-9._/-]{0,19}$/.test(subjectCode)) {
+        errors.push({
+          row: rowNum,
+          subjectCode,
+          message: `Row ${rowNum}: Invalid Subject Code "${subjectCode || "(blank)"}".`,
+        });
+        continue;
+      }
+      if (!subjectName || subjectName.length > 200) {
+        errors.push({
+          row: rowNum,
+          subjectCode,
+          message: `Row ${rowNum}: Subject Name is required (max 200 characters).`,
+        });
+        continue;
+      }
+      if (!subjectCategory) {
+        errors.push({
+          row: rowNum,
+          subjectCode,
+          message: `Row ${rowNum}: Category "${rawCat}" must be one of ${subjectCategories.join(", ")}.`,
+        });
+        continue;
+      }
+      if (!teachingHours) {
+        errors.push({
+          row: rowNum,
+          subjectCode,
+          message: `Row ${rowNum}: Teaching Hours "${item.teachingHours}" must be in L:T:P:S format (e.g. 3:0:2:0).`,
+        });
+        continue;
+      }
+      if (!Number.isInteger(credits) || credits < 0) {
+        errors.push({
+          row: rowNum,
+          subjectCode,
+          message: `Row ${rowNum}: Credits must be a non-negative whole number.`,
+        });
+        continue;
+      }
+
+      await connection.query(
+        `INSERT INTO curriculum_schemes (dept_code, scheme_year)
+         VALUES (?, ?)
+         ON DUPLICATE KEY UPDATE scheme_year = VALUES(scheme_year)`,
+        [deptCode, schemeYear],
+      );
+
+      const [[existing]] = await connection.query(
+        `SELECT id, dept_code, scheme_year, semester, subject_number
+         FROM curriculum_subjects
+         WHERE UPPER(subject_code) = ?
+         LIMIT 1`,
+        [subjectCode],
+      );
+
+      if (existing) {
+        if (String(existing.dept_code).toUpperCase() !== deptCode) {
+          errors.push({
+            row: rowNum,
+            subjectCode,
+            message: `Row ${rowNum}: Subject Code ${subjectCode} is already registered under department ${existing.dept_code}.`,
+          });
+          continue;
+        }
+
+        let subjectNumber = existing.subject_number;
+        if (
+          String(existing.scheme_year) !== schemeYear ||
+          Number(existing.semester) !== semester
+        ) {
+          const [[sequence]] = await connection.query(
+            `SELECT COALESCE(MAX(subject_number), 0) + 1 AS nextNumber
+             FROM curriculum_subjects
+             WHERE dept_code = ? AND scheme_year = ? AND semester = ?`,
+            [deptCode, schemeYear, semester],
+          );
+          subjectNumber = Number(sequence.nextNumber);
+        }
+
+        await connection.query(
+          `UPDATE curriculum_subjects
+           SET scheme_year = ?, semester = ?, subject_number = ?,
+               subject_name = ?, subject_category = ?, teaching_hours = ?, credits = ?
+           WHERE id = ? AND dept_code = ?`,
+          [
+            schemeYear,
+            semester,
+            subjectNumber,
+            subjectName,
+            subjectCategory,
+            teachingHours,
+            credits,
+            existing.id,
+            deptCode,
+          ],
+        );
+        updated += 1;
+        schemesTouched.add(schemeYear);
+      } else {
+        const [[sequence]] = await connection.query(
+          `SELECT COALESCE(MAX(subject_number), 0) + 1 AS nextNumber
+           FROM curriculum_subjects
+           WHERE dept_code = ? AND scheme_year = ? AND semester = ?`,
+          [deptCode, schemeYear, semester],
+        );
+        const subjectNumber = Number(sequence.nextNumber);
+
+        await connection.query(
+          `INSERT INTO curriculum_subjects
+             (dept_code, scheme_year, semester, subject_number, subject_code,
+              subject_name, subject_category, teaching_hours, credits)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            deptCode,
+            schemeYear,
+            semester,
+            subjectNumber,
+            subjectCode,
+            subjectName,
+            subjectCategory,
+            teachingHours,
+            credits,
+          ],
+        );
+        inserted += 1;
+        schemesTouched.add(schemeYear);
+      }
+    }
+
+    await connection.commit();
+    const summary = {
+      total: rows.length,
+      inserted,
+      updated,
+      failed: errors.length,
+      errors,
+    };
+
+    if (inserted === 0 && updated === 0 && errors.length > 0) {
+      return res.status(400).json({
+        message: errors[0].message,
+        summary,
+      });
+    }
+
+    return res.status(201).json({
+      message: `Imported ${inserted + updated} subject schema record${inserted + updated === 1 ? "" : "s"} (${inserted} added, ${updated} updated${errors.length ? `, ${errors.length} skipped` : ""}).`,
+      summary,
+      schemesTouched: Array.from(schemesTouched),
+    });
+  } catch (err) {
+    if (connection) await connection.rollback();
+    console.error("Error bulk importing curriculum subjects:", err);
+    return res.status(500).json({
+      message: "Failed to bulk import curriculum subjects.",
+      error: err.message,
+    });
+  } finally {
+    if (connection) connection.release();
+  }
+};
+
 exports.updateCurriculumSubject = async (req, res) => {
   let connection;
   try {
@@ -1366,6 +1613,196 @@ exports.createSubjectAllotment = async (req, res) => {
   }
 };
 
+exports.bulkCreateSubjectAllotments = async (req, res) => {
+  let connection;
+  try {
+    const deptCode = String(req.body.deptCode || req.body.dept_code || "")
+      .trim()
+      .toUpperCase();
+    const allocatedBy = String(
+      req.body.allocatedBy || req.body.allocated_by || `HOD_${deptCode}`,
+    ).trim();
+    const rows = Array.isArray(req.body.rows) ? req.body.rows : [];
+
+    if (!deptCode) {
+      return res.status(400).json({ message: "Department is required." });
+    }
+    if (rows.length === 0) {
+      return res.status(400).json({
+        message: "The uploaded Excel sheet contains no allotment rows.",
+      });
+    }
+    if (rows.length > 500) {
+      return res.status(400).json({
+        message: "Please upload 500 or fewer allotment rows per batch.",
+      });
+    }
+
+    connection = await db.getConnection();
+    await connection.beginTransaction();
+
+    const [deptSubjects] = await connection.query(
+      `SELECT id, scheme_year, semester, UPPER(subject_code) AS subject_code
+       FROM curriculum_subjects
+       WHERE dept_code = ?`,
+      [deptCode],
+    );
+    const subjectByCode = new Map(
+      deptSubjects.map((s) => [s.subject_code, s]),
+    );
+    const facultyCache = new Map();
+
+    let saved = 0;
+    const errors = [];
+
+    for (let idx = 0; idx < rows.length; idx += 1) {
+      const item = rows[idx] || {};
+      const rowNum = Number(item.rowNumber) || idx + 2;
+      const academicYear = String(item.academicYear ?? "").trim();
+      const facultyId = String(item.facultyId ?? "")
+        .trim()
+        .toUpperCase();
+      const schemeYear = String(item.schemeYear ?? "").trim();
+      const rawSemester = item.semester;
+      const hasSemester =
+        rawSemester !== undefined &&
+        rawSemester !== null &&
+        String(rawSemester).trim() !== "";
+      const semester = hasSemester ? Number(rawSemester) : null;
+      const section = String(item.section ?? "").trim();
+      const subjectCode = String(item.subjectCode ?? "")
+        .trim()
+        .toUpperCase();
+
+      if (!isValidAcademicYear(academicYear)) {
+        errors.push({
+          row: rowNum,
+          message: `Row ${rowNum}: Academic Year "${academicYear}" must be in YYYY-YY format (e.g. 2026-27).`,
+        });
+        continue;
+      }
+      if (!facultyId) {
+        errors.push({
+          row: rowNum,
+          message: `Row ${rowNum}: Faculty ID is required.`,
+        });
+        continue;
+      }
+      if (!section || section.length > 20) {
+        errors.push({
+          row: rowNum,
+          message: `Row ${rowNum}: Section is required (max 20 characters).`,
+        });
+        continue;
+      }
+      if (!subjectCode) {
+        errors.push({
+          row: rowNum,
+          message: `Row ${rowNum}: Subject Code is required.`,
+        });
+        continue;
+      }
+      if (schemeYear && !/^\d{2}$/.test(schemeYear)) {
+        errors.push({
+          row: rowNum,
+          message: `Row ${rowNum}: Scheme Year "${schemeYear}" must be 2 digits.`,
+        });
+        continue;
+      }
+      if (
+        hasSemester &&
+        (!Number.isInteger(semester) || semester < 1 || semester > 8)
+      ) {
+        errors.push({
+          row: rowNum,
+          message: `Row ${rowNum}: Semester must be between 1 and 8.`,
+        });
+        continue;
+      }
+
+      if (!facultyCache.has(facultyId)) {
+        const foundFaculty = await findFacultyProfile(
+          deptCode,
+          facultyId,
+          connection,
+        );
+        facultyCache.set(facultyId, foundFaculty);
+      }
+      const faculty = facultyCache.get(facultyId);
+      if (!faculty) {
+        errors.push({
+          row: rowNum,
+          message: `Row ${rowNum}: Faculty ID ${facultyId} is not registered in department ${deptCode}.`,
+        });
+        continue;
+      }
+
+      const subject = subjectByCode.get(subjectCode);
+      if (!subject) {
+        errors.push({
+          row: rowNum,
+          message: `Row ${rowNum}: Subject Code ${subjectCode} not found in department ${deptCode} schema.`,
+        });
+        continue;
+      }
+      if (schemeYear && String(subject.scheme_year) !== schemeYear) {
+        errors.push({
+          row: rowNum,
+          message: `Row ${rowNum}: ${subjectCode} belongs to Scheme ${subject.scheme_year}, not Scheme ${schemeYear}.`,
+        });
+        continue;
+      }
+      if (hasSemester && Number(subject.semester) !== semester) {
+        errors.push({
+          row: rowNum,
+          message: `Row ${rowNum}: ${subjectCode} belongs to Semester ${subject.semester}, not Semester ${semester}.`,
+        });
+        continue;
+      }
+
+      await connection.query(
+        `INSERT INTO curriculum_subject_allotments
+           (dept_code, curriculum_subject_id, faculty_id, academic_year, section, allocated_by)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE
+           allocated_by = VALUES(allocated_by),
+           allocated_at = CURRENT_TIMESTAMP`,
+        [deptCode, subject.id, facultyId, academicYear, section, allocatedBy],
+      );
+      saved += 1;
+    }
+
+    await connection.commit();
+    const summary = {
+      total: rows.length,
+      saved,
+      failed: errors.length,
+      errors,
+    };
+
+    if (saved === 0 && errors.length > 0) {
+      return res.status(400).json({
+        message: errors[0].message,
+        summary,
+      });
+    }
+
+    return res.status(201).json({
+      message: `Imported ${saved} subject allotment${saved === 1 ? "" : "s"}${errors.length ? ` (${errors.length} skipped)` : ""}.`,
+      summary,
+    });
+  } catch (err) {
+    if (connection) await connection.rollback();
+    console.error("Error bulk saving subject allotments:", err);
+    return res.status(500).json({
+      message: "Failed to bulk save subject allotments.",
+      error: err.message,
+    });
+  } finally {
+    if (connection) connection.release();
+  }
+};
+
 // Get Subjects Assigned to a Specific Faculty
 exports.getFacultyAssignedSubjects = async (req, res) => {
   try {
@@ -1634,13 +2071,15 @@ exports.getFacultyAttendanceReport = async (req, res) => {
     }
 
     await ensureFacultyAssessmentTables();
-    const facultyId = String(req.user.username || "")
+    const facultyId = String(req.user.username || req.user.id || "")
       .trim()
       .toUpperCase();
     const subjectCode = (req.query.subject_code || "").trim().toUpperCase();
     const semester = Number.parseInt(req.query.semester, 10);
     const section = (req.query.section || "").trim();
     const academicYear = (req.query.academic_year || "").trim();
+    const fromDate = (req.query.from_date || "").trim();
+    const toDate = (req.query.to_date || "").trim();
 
     if (
       !facultyId ||
@@ -1651,6 +2090,16 @@ exports.getFacultyAttendanceReport = async (req, res) => {
     ) {
       return res.status(400).json({
         message: "Academic year, semester, section, and subject are required.",
+      });
+    }
+    if ((fromDate && !isValidDate(fromDate)) || (toDate && !isValidDate(toDate))) {
+      return res.status(400).json({
+        message: "From Date and To Date must be valid YYYY-MM-DD dates.",
+      });
+    }
+    if (fromDate && toDate && toDate < fromDate) {
+      return res.status(400).json({
+        message: "To Date cannot be earlier than From Date.",
       });
     }
 
@@ -1675,6 +2124,23 @@ exports.getFacultyAttendanceReport = async (req, res) => {
       section,
       academicYear,
     );
+    const whereClauses = [
+      "academic_year = ?",
+      "semester = ?",
+      "section = ?",
+      "subject_code = ?",
+    ];
+    const whereParams = [academicYear, semester, section, subjectCode];
+    if (fromDate) {
+      whereClauses.push("attendance_date >= ?");
+      whereParams.push(fromDate);
+    }
+    if (toDate) {
+      whereClauses.push("attendance_date <= ?");
+      whereParams.push(toDate);
+    }
+    const whereSql = whereClauses.join(" AND ");
+
     const [summaryRows] = await db.query(
       `SELECT UPPER(usn) AS usn,
               COUNT(*) AS total_periods,
@@ -1685,9 +2151,9 @@ exports.getFacultyAttendanceReport = async (req, res) => {
                 1
               ) AS attendance_percentage
        FROM faculty_attendance_records
-       WHERE academic_year = ? AND semester = ? AND section = ? AND subject_code = ?
+       WHERE ${whereSql}
        GROUP BY UPPER(usn)`,
-      [academicYear, semester, section, subjectCode],
+      whereParams,
     );
     const [detailRows] = await db.query(
       `SELECT DATE_FORMAT(attendance_date, '%Y-%m-%d') AS attendance_date,
@@ -1697,9 +2163,9 @@ exports.getFacultyAttendanceReport = async (req, res) => {
               subject_name,
               status
        FROM faculty_attendance_records
-       WHERE academic_year = ? AND semester = ? AND section = ? AND subject_code = ?
+       WHERE ${whereSql}
        ORDER BY attendance_date DESC, period ASC, usn ASC`,
-      [academicYear, semester, section, subjectCode],
+      whereParams,
     );
 
     const summaryByUsn = new Map(summaryRows.map((row) => [row.usn, row]));
@@ -1714,6 +2180,8 @@ exports.getFacultyAttendanceReport = async (req, res) => {
       semester,
       section,
       academicYear,
+      fromDate: fromDate || null,
+      toDate: toDate || null,
       students: students.map((student) => {
         const stats = summaryByUsn.get(student.usn);
         const totalClasses = Number(stats?.total_periods || 0);
