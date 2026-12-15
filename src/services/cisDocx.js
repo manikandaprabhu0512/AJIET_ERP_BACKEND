@@ -4,6 +4,7 @@ const Zip = require("pizzip");
 const { DOMParser, XMLSerializer } = require("@xmldom/xmldom");
 const W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const { stripChapterReferences } = require("./cisFormatting");
+const { applyWordUnicode, wordText } = require("./wordUnicode");
 const direct = (node, name) =>
   Array.from(node.childNodes).filter((n) => n.localName === name);
 function validateDocx(buffer) {
@@ -71,7 +72,7 @@ function buildCisDocx(subject, data) {
     fs.readFileSync(path.join(__dirname, "../assets/cis-template.docx")),
   );
   // The reference watermark contains its example subject code.
-  const escapedCode = String(subject.subject_code).replace(
+  const escapedCode = wordText(subject.subject_code).replace(
     /[&<>"']/g,
     (char) =>
       ({
@@ -101,7 +102,7 @@ function buildCisDocx(subject, data) {
   function cell(tc, value, bold = false) {
     for (const n of Array.from(tc.childNodes))
       if (n.localName !== "tcPr") tc.removeChild(n);
-    for (const line of String(value ?? "").split("\n")) {
+    for (const line of wordText(value).split("\n")) {
       const p = doc.createElementNS(W, "w:p"),
         r = doc.createElementNS(W, "w:r"),
         pr = doc.createElementNS(W, "w:rPr");
@@ -418,7 +419,8 @@ function buildCisDocx(subject, data) {
     }
     setTwelvePoints(mark);
   }
-  zip.file("word/document.xml", new XMLSerializer().serializeToString(doc));
+  applyWordUnicode(doc);
+  zip.file("word/document.xml", Buffer.from(new XMLSerializer().serializeToString(doc), "utf8"));
   return zip.generate({ type: "nodebuffer", compression: "DEFLATE" });
 }
 module.exports = { buildCisDocx, validateDocx };
