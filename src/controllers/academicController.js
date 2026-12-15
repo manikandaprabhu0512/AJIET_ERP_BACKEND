@@ -1,9 +1,12 @@
 const db = require("../config/db");
+const { curriculumFacultyCountSql, legacyFacultyCountSql, withFacultyWorkload } = require("../services/facultyWorkload");
 const {
   attendanceClock,
   attendanceWindowError,
 } = require("../services/attendanceWindow");
 const ensureFacultyIaExternalColumn = require("../models/ensureFacultyIaExternalColumn");
+const { ensureAttendanceRegisterSchema, resolveAttendanceBatch, saveAttendanceSession,
+  createAttendanceRegisterService, subjectSessionTypes } = require("../services/attendanceRegister");
 const subjectCategories = [
   "PCC",
   "IPCC",
@@ -251,7 +254,7 @@ const getFacultySubjectAllocation = async (
   academicYear,
 ) => {
   const [rows] = await queryable.query(
-    `SELECT csa.id, csa.dept_code, d.dept_name, cs.subject_name
+    `SELECT csa.id, csa.dept_code, d.dept_name, cs.subject_name, cs.subject_category
      FROM curriculum_subject_allotments csa
      JOIN curriculum_subjects cs
        ON cs.id = csa.curriculum_subject_id
@@ -1245,6 +1248,7 @@ exports.getSubjectAllotments = async (req, res) => {
 
     const [legacyRows] = await db.query(
       `SELECT sa.id AS allocation_id, sa.academic_year, sa.teaching_hours,
+              ${legacyFacultyCountSql()} AS assigned_faculty_count,
               sa.semester, sa.section, sa.faculty_id, NULL AS scheme_year,
               NULL AS curriculum_subject_id,
               COALESCE(NULLIF(CONCAT_WS(' ', NULLIF(fp.title, ''), fp.full_name), ''), sa.faculty_id) AS faculty_name,
@@ -1259,6 +1263,7 @@ exports.getSubjectAllotments = async (req, res) => {
     );
     const [curriculumRows] = await db.query(
       `SELECT csa.id AS allocation_id, csa.academic_year, cs.teaching_hours,
+              ${curriculumFacultyCountSql()} AS assigned_faculty_count,
               cs.semester, csa.section, csa.faculty_id, cs.scheme_year,
               cs.id AS curriculum_subject_id,
               COALESCE(NULLIF(CONCAT_WS(' ', NULLIF(fp.title, ''), fp.full_name), ''), csa.faculty_id) AS faculty_name,
@@ -1277,7 +1282,8 @@ exports.getSubjectAllotments = async (req, res) => {
         String(a.subject_code).localeCompare(String(b.subject_code)),
     );
 
-    res.json({ deptCode, academicYear, allotments: rows });
+    res.set("Cache-Control", "no-store");
+    res.json({ deptCode, academicYear, allotments: rows.map(withFacultyWorkload) });
   } catch (err) {
     console.error("Error fetching subject allotments:", err);
     res.status(500).json({
@@ -1446,6 +1452,7 @@ exports.getFacultyAssignedSubjects = async (req, res) => {
           cs.credits,
           cs.subject_category AS subject_type,
           cs.teaching_hours,
+          ${curriculumFacultyCountSql()} AS assigned_faculty_count,
           d.dept_name
        FROM curriculum_subject_allotments csa
        JOIN curriculum_subjects cs
@@ -1462,9 +1469,10 @@ exports.getFacultyAssignedSubjects = async (req, res) => {
       [facultyId],
     );
 
+    res.set("Cache-Control", "no-store");
     return res.json({
       faculty: facultyInfo[0],
-      assignedSubjects: assignedRows,
+      assignedSubjects: assignedRows.map(withFacultyWorkload),
     });
   } catch (err) {
     console.error("Error fetching faculty subjects:", err);
@@ -1750,6 +1758,19 @@ exports.getFacultyAttendanceReport = async (req, res) => {
   }
 };
 
+exports.getFacultyAttendanceRegister = async (req, res) => {
+  res.set("Cache-Control", "private, no-store");
+  try {
+    const service = createAttendanceRegisterService({ db, ensureTables: ensureFacultyAssessmentTables,
+      ensureBatchTables: ensurePracticalBatchTables,
+      getAllocation: getFacultySubjectAllocation, getStudents: getRegisteredStudentsForSubject });
+    return res.json(await service.load(req.user, req.query));
+  } catch (error) {
+    if (!error.status) console.error("Attendance register failed:", error.code || error.name);
+    return res.status(error.status || 500).json({ message: error.status ? error.message : "Unable to load the attendance register." });
+  }
+};
+
 exports.submitFacultyAttendance = async (req, res) => {
   let connection;
   let transactionStarted = false;
@@ -1770,7 +1791,7 @@ exports.submitFacultyAttendance = async (req, res) => {
     const section = String(req.body.section || "").trim();
     const attendanceDate = String(req.body.attendanceDate || "").trim();
     const period = Number(req.body.period);
-    const sessionType = ["Theory", "Lab"].includes(req.body.sessionType)
+    let sessionType = ["Theory", "Lab"].includes(req.body.sessionType)
       ? req.body.sessionType
       : "";
     const requestedHours =
@@ -1826,6 +1847,25 @@ exports.submitFacultyAttendance = async (req, res) => {
         .json({ message: "This subject is not assigned to the faculty." });
     }
 
+    const types = subjectSessionTypes(allocation.subject_category, allocation.subject_name);
+    sessionType = sessionType || (types.length === 1 ? types[0] : "");
+    const batchId = req.body.practicalBatchId ? Number(req.body.practicalBatchId) : 0;
+    const experimentLabel = String(req.body.experimentLabel || "").trim();
+    const plannedTopic = String(req.body.plannedTopic || "").trim();
+    const actualTopic = String(req.body.actualTopic || "").trim();
+    if (!types.includes(sessionType) || !Number.isSafeInteger(batchId) || batchId < 0 ||
+        (batchId && sessionType !== "Lab") || experimentLabel.length > 150 ||
+        plannedTopic.length > 4000 || actualTopic.length > 4000) {
+      return res.status(400).json({ message: "Choose a valid class type and batch, and keep experiment/topic details within the allowed length." });
+    }
+    await ensureAttendanceRegisterSchema(db);
+    let batch = { id: 0, name: sessionType === "Lab" ? "All students" : "", studentIds: [] };
+    if (batchId) {
+      await ensurePracticalBatchTables();
+      batch = await resolveAttendanceBatch(db, allocation, semester, section, batchId);
+      if (!batch) return res.status(400).json({ message: "Choose a practical batch belonging to this class." });
+    }
+
     const eligibleStudents = await getRegisteredStudentsForSubject(
       db,
       allocation,
@@ -1845,10 +1885,12 @@ exports.submitFacultyAttendance = async (req, res) => {
         .toUpperCase(),
     }));
     const submittedUsns = new Set();
+    const batchUsns = batch.id ? new Set(batch.studentIds) : null;
     for (const student of attendance) {
       if (
         !student.usn ||
         !eligibleUsns.has(student.usn) ||
+        (batchUsns && !batchUsns.has(student.usn)) ||
         !["P", "A"].includes(student.status) ||
         submittedUsns.has(student.usn)
       ) {
@@ -1863,6 +1905,12 @@ exports.submitFacultyAttendance = async (req, res) => {
     connection = await db.getConnection();
     await connection.beginTransaction();
     transactionStarted = true;
+    const sessionId = await saveAttendanceSession(connection, {
+      facultyId, academicYear, semester, section, subjectCode, attendanceDate, period,
+      hours: targetPeriods.length, sessionType, batch, experimentLabel, plannedTopic, actualTopic,
+    });
+    // If a saved lab is shortened, remove only its obsolete hour rows.
+    await connection.query(`DELETE FROM faculty_attendance_records WHERE attendance_session_id = ? AND period NOT IN (${targetPeriods.map(() => "?").join(",")})`, [sessionId, ...targetPeriods]);
     const rowsToInsert = targetPeriods.flatMap((targetPeriod) =>
       attendance.map((student) => [
         facultyId,
@@ -1876,22 +1924,24 @@ exports.submitFacultyAttendance = async (req, res) => {
         targetPeriod,
         sessionType,
         student.status,
+        sessionId,
       ]),
     );
     const placeholders = rowsToInsert
-      .map(() => "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .map(() => "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
       .join(", ");
     const values = rowsToInsert.flat();
     await connection.query(
       `INSERT INTO faculty_attendance_records
          (faculty_id, usn, academic_year, semester, section, subject_code,
-          subject_name, attendance_date, period, session_type, status)
+          subject_name, attendance_date, period, session_type, status, attendance_session_id)
        VALUES ${placeholders}
        ON DUPLICATE KEY UPDATE
          faculty_id = VALUES(faculty_id),
          subject_name = VALUES(subject_name),
          session_type = VALUES(session_type),
          status = VALUES(status),
+         attendance_session_id = VALUES(attendance_session_id),
          updated_at = CURRENT_TIMESTAMP`,
       values,
     );
@@ -2168,11 +2218,20 @@ exports.getHodStudentAssessmentReport = async (req, res) => {
 
     await ensureFacultyAssessmentTables();
     const facultyAssessments = await getFacultyAssessments(usn);
+    const [records] = await db.query(
+      `SELECT * FROM student_academic_records WHERE UPPER(usn) = ?
+       ORDER BY semester ASC, subject_code ASC`,
+      [usn],
+    );
     const availableSemesters = [
-      ...new Set(facultyAssessments.map((assessment) => assessment.semester)),
+      ...new Set([
+        ...facultyAssessments.map((assessment) => Number(assessment.semester)),
+        ...records.map((record) => Number(record.semester)),
+      ]),
     ].sort((a, b) => a - b);
 
-    return res.json({ usn, availableSemesters, facultyAssessments });
+    res.set("Cache-Control", "no-store");
+    return res.json({ usn, availableSemesters, facultyAssessments, records });
   } catch (err) {
     console.error("Error fetching HOD student assessment report:", err);
     return res.status(500).json({

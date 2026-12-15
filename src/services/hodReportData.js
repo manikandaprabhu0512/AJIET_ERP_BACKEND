@@ -71,6 +71,7 @@ const allotmentColumns = columns([
   ['academic_year', 'Academic Year'], ['scheme_year', 'Scheme Year'], ['semester', 'Semester'], ['section', 'Section'],
   ['subject_code', 'Subject Code'], ['subject_name', 'Subject Name'], ['faculty_id', 'Faculty ID'], ['faculty_name', 'Faculty Name'],
   ['subject_category', 'Subject Category'], ['teaching_hours', 'Teaching Hours/Week (L:T:P:S)'], ['credits', 'Credits'],
+  ['assigned_faculty_count', 'Assigned Faculty Count'], ['workload_hours', 'Faculty Workload/Week (L:T:P:S)'], ['workload_total_hours', 'Faculty Workload Hours/Week'],
 ]);
 
 module.exports = { studentTables, facultyTable, subjectColumns, allotmentColumns, iaResults };
