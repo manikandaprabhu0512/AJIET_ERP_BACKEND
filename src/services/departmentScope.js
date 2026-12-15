@@ -38,4 +38,8 @@ const getStudentBranchValues = (deptCode, deptName) => {
 };
 
 
-module.exports = { getStudentBranchValues, getFacultyDepartmentFilter };
+module.exports = {
+  getStudentBranchValues,
+  getFacultyDepartmentFilter,
+  facultyDepartmentAliases,
+};

@@ -18,8 +18,11 @@ const facultyTimetableController = require('../controllers/facultyTimetableContr
 const { requireFaculty, timetableUpload } = require('../middleware/timetableUpload');
 const hodReportsController = require('../controllers/hodReportsController');
 const hodActivitiesController = require('../controllers/hodActivitiesController');
+const facultyLeaveController = require('../controllers/facultyLeaveController');
 
 // HOD & Department Endpoints
+router.get('/hod/leave-requests', verifyToken, facultyLeaveController.listHodLeaves);
+router.post('/hod/leave-requests/:id/review', verifyToken, facultyLeaveController.reviewHodLeave);
 router.get('/hod/activities/students', verifyToken, hodActivitiesController.getStudentActivities);
 router.get('/hod/activities/faculty', verifyToken, hodActivitiesController.getFacultyActivities);
 router.get('/hod/activities/students/:id/certificate', verifyToken, hodActivitiesController.getStudentCertificate);
@@ -39,13 +42,17 @@ router.get('/subjects', academicController.getSubjects);
 router.get('/curriculum-schemes', academicController.getCurriculumSchemes);
 router.get('/curriculum-subjects', academicController.getCurriculumSubjects);
 router.post('/curriculum-subjects', academicController.createCurriculumSubject);
+router.post('/curriculum-subjects/bulk', verifyToken, academicController.bulkImportCurriculumSubjects);
 router.put('/curriculum-subjects/:id', academicController.updateCurriculumSubject);
 router.get('/allocations', academicController.getAllocations);
 router.post('/allocate', academicController.saveAllocations);
 router.get('/subject-allotments', academicController.getSubjectAllotments);
 router.post('/subject-allotments', verifyToken, require('../middleware/requireHodAllotment'), academicController.createSubjectAllotment);
+router.post('/subject-allotments/bulk', verifyToken, require('../middleware/requireHodAllotment'), academicController.bulkCreateSubjectAllotments);
 
 // Faculty Specific Endpoints
+router.get('/faculty-leave-requests', verifyToken, facultyLeaveController.listFacultyLeaves);
+router.post('/faculty-leave-requests', verifyToken, facultyLeaveController.createFacultyLeave);
 router.get('/faculty-timetable', verifyToken, requireFaculty, facultyTimetableController.getTimetable);
 router.post('/faculty-timetable', verifyToken, requireFaculty, timetableUpload, facultyTimetableController.saveTimetable);
 router.get('/faculty-subjects', verifyToken, academicController.getFacultyAssignedSubjects);
@@ -58,6 +65,7 @@ router.post('/faculty-attendance', verifyToken, academicController.submitFaculty
 router.post('/faculty-ia-marks', verifyToken, academicController.submitFacultyIaMarks);
 
 // Subject Resources: IA Question Papers, VTU Question Papers, Study Materials
+router.get('/faculty-subject-resources/templates/:templateKey', verifyToken, facultySubjectResourcesController.downloadResourceTemplate);
 router.get('/faculty-subject-resources', verifyToken, facultySubjectResourcesController.listSubjectResources);
 router.get('/faculty-ia-templates/:kind', verifyToken, require('../controllers/iaTemplatesController').download);
 router.post('/faculty-subject-resources', verifyToken, facultySubjectResourcesController.addSubjectResource);
