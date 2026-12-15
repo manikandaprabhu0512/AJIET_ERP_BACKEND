@@ -57,8 +57,7 @@ async function seedCurriculumDummyData() {
           }
 
           const subjectCode = `${schemeYear}${deptCode}${semester}${subjectNumber}`;
-          const subjectName =
-            `Sample ${item.category} Subject - Semester ${semester} (Scheme ${schemeYear})`;
+          const subjectName = `Sample ${item.category} Subject`;
 
           await connection.query(
             `INSERT INTO curriculum_subjects

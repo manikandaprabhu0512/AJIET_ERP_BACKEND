@@ -53,6 +53,7 @@ router.get('/faculty-subjects/:faculty_id', verifyToken, academicController.getF
 router.get('/faculty-subject-roster', verifyToken, academicController.getFacultySubjectRoster);
 router.get('/faculty-practical-batches', verifyToken, academicController.getFacultyPracticalBatches);
 router.get('/faculty-attendance-report', verifyToken, academicController.getFacultyAttendanceReport);
+router.get('/faculty-attendance-register', verifyToken, academicController.getFacultyAttendanceRegister);
 router.post('/faculty-attendance', verifyToken, academicController.submitFacultyAttendance);
 router.post('/faculty-ia-marks', verifyToken, academicController.submitFacultyIaMarks);
 

@@ -1,4 +1,5 @@
 const db = require('../config/db');
+const { curriculumFacultyCountSql, withFacultyWorkload } = require('../services/facultyWorkload');
 const { getStudentBranchValues } = require('../services/departmentScope');
 const { attendanceClock } = require('../services/attendanceWindow');
 const { studentTables, facultyTable, subjectColumns, allotmentColumns } = require('../services/hodReportData');
@@ -110,11 +111,12 @@ exports.getReport = async (req, res) => {
       } else {
         addFilters(filters, { academicYear: 'csa.academic_year', section: 'csa.section', facultyId: 'csa.faculty_id' }, clauses, params);
         const [rows] = await db.query(`SELECT csa.academic_year, cs.scheme_year, cs.semester, csa.section, cs.subject_code, cs.subject_name,
-          csa.faculty_id, f.name AS faculty_name, cs.subject_category, cs.teaching_hours, cs.credits
+          csa.faculty_id, f.name AS faculty_name, cs.subject_category, cs.teaching_hours, cs.credits,
+          ${curriculumFacultyCountSql()} AS assigned_faculty_count
           FROM curriculum_subject_allotments csa JOIN curriculum_subjects cs ON cs.id = csa.curriculum_subject_id AND cs.dept_code = csa.dept_code
           LEFT JOIN faculty f ON ${equalText('f.faculty_id', 'csa.faculty_id')} AND f.dept_code = csa.dept_code
           WHERE ${clauses.join(' AND ')} ORDER BY csa.academic_year DESC, cs.scheme_year, cs.semester, csa.section, cs.subject_number, csa.faculty_id`, params);
-        tables = [{ name: 'Subject Allotments', columns: allotmentColumns, rows }];
+        tables = [{ name: 'Subject Allotments', columns: allotmentColumns, rows: rows.map(withFacultyWorkload) }];
       }
     }
     res.set('Cache-Control', 'private, no-store');
