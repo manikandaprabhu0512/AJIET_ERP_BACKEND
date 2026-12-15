@@ -56,7 +56,7 @@ exports.saveTimetable = async (req, res) => {
     return res.status(201).json({ message: 'Timetable uploaded successfully.', timetable });
   } catch (error) {
     if (connection && !committed) await connection.rollback().catch(() => {});
-    console.error('Timetable save failed:', error.code || error.message);
+    console.error('Timetable save failed:', { code: error.code, syscall: error.syscall, path: error.path });
     return res.status(error instanceof RegistrationImageError ? error.status : 500).json({ message: error instanceof RegistrationImageError ? error.message : 'Unable to save timetable. Please try again.' });
   } finally {
     if (connection) connection.release();

@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const Zip = require('pizzip');
 const {DOMParser, XMLSerializer} = require('@xmldom/xmldom');
+const {applyWordUnicode, wordText} = require('./wordUnicode');
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const KINDS = ['questionPaper', 'scheme', 'scrutiny', 'assessment'];
 const direct = (n, tag) => Array.from(n.childNodes).filter(c=>c.localName===tag);
@@ -17,7 +18,7 @@ function setText(node, value) {
   if(pp)p.appendChild(pp);
   const r=doc.createElementNS(W,'w:r');if(rp)r.appendChild(rp);
   const t=doc.createElementNS(W,'w:t');t.setAttribute('xml:space','preserve');
-  t.appendChild(doc.createTextNode(String(value??'')));r.appendChild(t);p.appendChild(r);
+  t.appendChild(doc.createTextNode(wordText(value)));r.appendChild(t);p.appendChild(r);
 }
 function buildIaTemplate(kind, subject, ia) {
   if(!KINDS.includes(kind)||!['IA1','IA2'].includes(ia))throw Object.assign(Error('Choose a valid template and IA.'),{status:400});
@@ -60,7 +61,8 @@ function buildIaTemplate(kind, subject, ia) {
     }
   }
   // Keep source headers, logos, table geometry, instructions and signature labels.
-  zip.file('word/document.xml',new XMLSerializer().serializeToString(doc));
+  applyWordUnicode(doc);
+  zip.file('word/document.xml',Buffer.from(new XMLSerializer().serializeToString(doc),'utf8'));
   return zip.generate({type:'nodebuffer',compression:'DEFLATE'});
 }
 module.exports={buildIaTemplate,KINDS};
