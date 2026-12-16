@@ -51,6 +51,7 @@ router.post('/subject-allotments', verifyToken, require('../middleware/requireHo
 router.post('/subject-allotments/bulk', verifyToken, require('../middleware/requireHodAllotment'), academicController.bulkCreateSubjectAllotments);
 
 // Faculty Specific Endpoints
+router.get('/faculty-leave-requests/colleagues', verifyToken, facultyLeaveController.listDepartmentColleagues);
 router.get('/faculty-leave-requests', verifyToken, facultyLeaveController.listFacultyLeaves);
 router.post('/faculty-leave-requests', verifyToken, facultyLeaveController.createFacultyLeave);
 router.get('/faculty-timetable', verifyToken, requireFaculty, facultyTimetableController.getTimetable);
