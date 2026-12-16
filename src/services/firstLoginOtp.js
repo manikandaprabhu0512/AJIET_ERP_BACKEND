@@ -84,8 +84,8 @@ function createFirstLoginService(db, sendMail, now = Date.now) {
         const account = await lockAccount(connection, rows[0].source, rows[0].username);
         const row = await lockedSession(connection, token);
         const user = parseUser(row);
-        if (user.role !== 'student') {
-          throw fail('Email update during OTP verification is available for student accounts only.', 403);
+        if (!['student', 'faculty'].includes(user.role)) {
+          throw fail('Email update during OTP verification is available for student and faculty accounts only.', 403);
         }
         if (now() - Number(row.sent_at) > 30 * 60 * 1000 || row.grant_hash || account.password_hash !== row.password_snapshot) {
           throw fail('Please log in again to update your email.', 401);
@@ -100,6 +100,15 @@ function createFirstLoginService(db, sendMail, now = Date.now) {
         if (duplicateRows.length > 0) {
           throw fail('This email address is already registered with another account.', 409);
         }
+        if (user.role === 'faculty') {
+          const [facultyDuplicates] = await connection.query(
+            'SELECT faculty_id FROM faculty WHERE LOWER(email) = ? AND UPPER(faculty_id) <> ? LIMIT 1',
+            [cleanEmail, row.username],
+          );
+          if (facultyDuplicates.length > 0) {
+            throw fail('This email address is already registered with another account.', 409);
+          }
+        }
         const challenge = await issue(
           connection,
           { ...user, email: cleanEmail },
@@ -112,10 +121,21 @@ function createFirstLoginService(db, sendMail, now = Date.now) {
           'UPDATE users SET email = ? WHERE UPPER(username) = ? AND role = ?',
           [cleanEmail, row.username, user.role],
         );
-        await connection.query(
-          'UPDATE student_profiles SET email = ? WHERE UPPER(usn) = ?',
-          [cleanEmail, row.username],
-        );
+        if (user.role === 'student') {
+          await connection.query(
+            'UPDATE student_profiles SET email = ? WHERE UPPER(usn) = ?',
+            [cleanEmail, row.username],
+          );
+        } else {
+          await connection.query(
+            'UPDATE faculty SET email = ? WHERE UPPER(faculty_id) = ? AND is_hod = FALSE',
+            [cleanEmail, row.username],
+          );
+          await connection.query(
+            "UPDATE faculty_profiles SET registration_data = JSON_SET(registration_data, '$.email', ?) WHERE UPPER(faculty_id) = ?",
+            [cleanEmail, row.username],
+          );
+        }
         return {
           ...challenge,
           message: 'Email updated successfully. A new OTP has been sent to your email.',

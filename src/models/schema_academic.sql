@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS departments (
 
 -- 2. Faculty & HOD Table
 CREATE TABLE IF NOT EXISTS faculty (
-  faculty_id VARCHAR(20) PRIMARY KEY, -- e.g. 'HOD_EC', 'EC001'
+  faculty_id VARCHAR(20) PRIMARY KEY, -- e.g. 'HODXY', 'EC001'
   name VARCHAR(150) NOT NULL,
   dept_code VARCHAR(10) NOT NULL,
   designation VARCHAR(100) NOT NULL,  -- 'Professor & HOD', 'Professor', 'Associate Professor', 'Assistant Professor'
@@ -76,7 +76,7 @@ CREATE TABLE IF NOT EXISTS curriculum_subject_allotments (
   faculty_id VARCHAR(20) NOT NULL,
   academic_year VARCHAR(20) NOT NULL,
   section VARCHAR(20) NOT NULL DEFAULT 'Section A',
-  allocated_by VARCHAR(20) DEFAULT 'HOD_EC',
+  allocated_by VARCHAR(20) DEFAULT 'HODXY',
   allocated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   UNIQUE KEY unique_curriculum_allotment (dept_code, curriculum_subject_id, faculty_id, academic_year, section),
   FOREIGN KEY (dept_code) REFERENCES departments(dept_code) ON DELETE CASCADE,
@@ -140,7 +140,7 @@ CREATE TABLE IF NOT EXISTS subject_allocations (
   subject_code VARCHAR(20) NOT NULL,
   faculty_id VARCHAR(20) NOT NULL,
   academic_year VARCHAR(20) NOT NULL DEFAULT '2026-27',
-  allocated_by VARCHAR(20) DEFAULT 'HOD_EC',
+  allocated_by VARCHAR(20) DEFAULT 'HODXY',
   teaching_hours INT NOT NULL DEFAULT 0,
   allocated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   FOREIGN KEY (dept_code) REFERENCES departments(dept_code) ON DELETE CASCADE,
