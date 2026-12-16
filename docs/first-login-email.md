@@ -58,13 +58,13 @@ Run `node migrations/migrate_hod_onboarding.js` after the OTP migration on each 
 | Login | Registered email | Department code |
 | --- | --- | --- |
 | HODME | hodmech@ajiet.edu.in | ME |
-| HODCSE | hodcseajiet@ajiet.edu.in | CSE |
-| HODMCA | hodmca@ajiet.edu.in | MCA |
-| HODMBA | hodmba@ajiet.edu.in | MBA |
-| HODECE | hodece@ajiet.edu.in | EC |
-| HODAIML | hodaiml@ajiet.edu.in | CSEAIML |
-| HODAIDS | hodaids@ajiet.edu.in | AIDS |
-| HODICB | hodicb@ajiet.edu.in | CSEIOT |
+| HODCS | hodcseajiet@ajiet.edu.in | CSE |
+| HODMC | hodmca@ajiet.edu.in | MCA |
+| HODMB | hodmba@ajiet.edu.in | MBA |
+| HODEC | hodece@ajiet.edu.in | EC |
+| HODAI | hodaiml@ajiet.edu.in | CSEAIML |
+| HODAD | hodaids@ajiet.edu.in | AIDS |
+| HODIC | hodicb@ajiet.edu.in | CSEIOT |
 | HODCV | hodcivil@ajiet.edu.in | CE |
 | HODDUMMY | ic@ajiet.edu.in | TEST |
 
