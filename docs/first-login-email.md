@@ -53,7 +53,7 @@ Automated tests use mocked delivery. After configuring Gmail, manually verify fi
 
 ## HOD provisioning and profile completion
 
-Run `node migrations/migrate_hod_onboarding.js` after the OTP migration on each deployed database. The migration has already been applied to this workspace's configured database. It creates the nine supplied HOD logins plus HODDUMMY; initial passwords equal their usernames and are stored as bcrypt hashes. The migration preserves existing passwords and profiles on subsequent runs, and stops on conflicting login details.
+On each deployed database, run `node seed_departments.js` before `node migrations/migrate_hod_onboarding.js` (after the OTP migration). The department seed includes EC and BH and preserves existing department rows. The HOD migration creates the eleven logins with supplied email addresses below; initial passwords equal their usernames and are stored as bcrypt hashes. It preserves existing passwords and profiles on subsequent runs, and stops on conflicting login details. Run these commands with the server's production `DB_NAME`; pushing code through Git does not copy database rows. Do not run `seed_academic.js` for this purpose: that script also creates sample faculty and other academic data.
 
 | Login | Registered email | Department code |
 | --- | --- | --- |
@@ -66,9 +66,10 @@ Run `node migrations/migrate_hod_onboarding.js` after the OTP migration on each 
 | HODAD | hodaids@ajiet.edu.in | AIDS |
 | HODIC | hodicb@ajiet.edu.in | CSEIOT |
 | HODCV | hodcivil@ajiet.edu.in | CE |
-| HODDUMMY | ic@ajiet.edu.in | TEST |
+| HODIS | hodise@ajiet.edu.in | ISE |
+| HODXY | ajieterp@ajiet.edu.in | TEST |
 
-No accounts are created for departments without supplied email addresses. The TEST department isolates dummy-account access from actual department records.
+No accounts are created for departments without supplied email addresses. The TEST department isolates HODXY from actual department records. If HODXY already exists in another database with a different email address, the migration stops without changing its password or profile; resolve that email deliberately before rerunning.
 
 HOD flow: initial credentials -> email OTP -> new password -> profile popup -> return to login -> sign in with the new password. Profile completion requires title, full name and mobile number. HOD appointment date, photo and signature are optional. Full names are stored in uppercase. Mobile numbers use the same country selector as signup; India requires exactly 10 digits, and international numbers require 6 or more national digits with a maximum of 15 digits including the country code. Optional photo and signature uploads use the existing private local upload storage with JPEG/PNG/WebP validation and a 2 MB limit.
 

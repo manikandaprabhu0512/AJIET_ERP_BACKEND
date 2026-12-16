@@ -129,10 +129,23 @@ const ensureFacultyAssessmentTables = async () => {
   await facultyAssessmentTablesPromise;
 };
 
-const getFacultyAssessments = async (usn, semester = null) => {
+const getFacultyAssessments = async (
+  usn,
+  semester = null,
+  { allowMissingTables = false } = {},
+) => {
   const semesterFilter = semester ? " AND semester = ?" : "";
   const assessmentParams = semester ? [usn, semester] : [usn];
-  const [attendanceRows] = await db.query(
+  const queryAssessmentRows = async (sql, params) => {
+    try {
+      const [rows] = await db.query(sql, params);
+      return rows;
+    } catch (error) {
+      if (allowMissingTables && error.code === "ER_NO_SUCH_TABLE") return [];
+      throw error;
+    }
+  };
+  const attendanceRows = await queryAssessmentRows(
     `SELECT academic_year, semester, section, subject_code, subject_name,
             COUNT(*) AS period_count,
             SUM(CASE WHEN status = 'P' THEN 1 ELSE 0 END) AS attended_period_count,
@@ -146,16 +159,33 @@ const getFacultyAssessments = async (usn, semester = null) => {
      ORDER BY semester ASC, subject_code ASC`,
     assessmentParams,
   );
-  const [iaRows] = await db.query(
-    `SELECT academic_year, semester, section, subject_code, subject_name,
-            ia1, ia2, task1, task2, final_ia, external,
-            attendance_i, attendance_i_captured_at, attendance_ii,
-            attendance_ii_captured_at, source, submitted_at
-     FROM faculty_ia_marks
-     WHERE UPPER(usn) = ?${semesterFilter}
-     ORDER BY semester ASC, subject_code ASC`,
-    assessmentParams,
-  );
+  let iaRows;
+  try {
+    iaRows = await queryAssessmentRows(
+      `SELECT academic_year, semester, section, subject_code, subject_name,
+              ia1, ia2, task1, task2, final_ia, external,
+              attendance_i, attendance_i_captured_at, attendance_ii,
+              attendance_ii_captured_at, source, submitted_at
+       FROM faculty_ia_marks
+       WHERE UPPER(usn) = ?${semesterFilter}
+       ORDER BY semester ASC, subject_code ASC`,
+      assessmentParams,
+    );
+  } catch (error) {
+    if (!allowMissingTables || error.code !== "ER_BAD_FIELD_ERROR") throw error;
+    // Older installations may not have the optional IA and attendance columns.
+    iaRows = await queryAssessmentRows(
+      `SELECT academic_year, semester, section, subject_code, subject_name,
+              ia1, ia2, task1, task2, final_ia, NULL AS external,
+              NULL AS attendance_i, NULL AS attendance_i_captured_at,
+              NULL AS attendance_ii, NULL AS attendance_ii_captured_at,
+              source, submitted_at
+       FROM faculty_ia_marks
+       WHERE UPPER(usn) = ?${semesterFilter}
+       ORDER BY semester ASC, subject_code ASC`,
+      assessmentParams,
+    );
+  }
 
   const assessmentMap = new Map();
   const getAssessmentKey = (record) =>
@@ -213,7 +243,7 @@ const getFacultyAssessments = async (usn, semester = null) => {
       assessments.map(({ subjectCode }) => normalizeSubjectCode(subjectCode)),
     ),
   ];
-  const [subjectCredits] = await db.query(
+  const subjectCredits = await queryAssessmentRows(
     `SELECT subject_code, semester, credits, 0 AS catalog_priority
      FROM subjects WHERE subject_code IN (?)
      UNION ALL
@@ -2712,7 +2742,6 @@ exports.getHodStudentAssessmentReport = async (req, res) => {
 // 9. Get Student Academic Grades & Attendance Ledger
 exports.getStudentGrades = async (req, res) => {
   try {
-    await ensureFacultyAssessmentTables();
     const usn = req.params.usn?.trim()?.toUpperCase();
     const semester = req.query.semester
       ? parseInt(req.query.semester, 10)
@@ -2743,7 +2772,9 @@ exports.getStudentGrades = async (req, res) => {
     } catch (error) {
       if (error.code !== "ER_NO_SUCH_TABLE") throw error;
     }
-    const allFacultyAssessments = await getFacultyAssessments(usn);
+    const allFacultyAssessments = await getFacultyAssessments(usn, null, {
+      allowMissingTables: true,
+    });
     const availableSemesters = [
       ...new Set([
         ...allRows.map((record) => Number(record.semester)),

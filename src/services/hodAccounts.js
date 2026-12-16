@@ -9,7 +9,8 @@ const HOD_ACCOUNTS = [
   ['HODAD', 'hodaids@ajiet.edu.in', 'AIDS'],
   ['HODIC', 'hodicb@ajiet.edu.in', 'CSEIOT'],
   ['HODCV', 'hodcivil@ajiet.edu.in', 'CE'],
-  ['HODDUMMY', 'ic@ajiet.edu.in', 'TEST'],
+  ['HODIS', 'hodise@ajiet.edu.in', 'ISE'],
+  ['HODXY', 'ajieterp@ajiet.edu.in', 'TEST'],
 ].map(([username, email, deptCode]) => ({ username, email, deptCode }));
 
 module.exports = { HOD_ACCOUNTS };
