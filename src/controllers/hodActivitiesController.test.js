@@ -10,7 +10,10 @@ function setup() {
     calls.push({ sql, params });
     if (sql.includes('f.is_hod = TRUE')) return [[{ dept_code: 'EC', dept_name: 'Electronics & Communication Engineering' }]];
     if (sql.includes('SELECT COUNT(*)')) return [[{ total: 1 }]];
-    if (sql.includes('SELECT a.certificate_url')) return [[]];
+    if (sql.includes('SELECT a.certificate_url')) {
+      if (params[0] === 555) return [[{ certificate_url: 'local/student/certificates/proof.pdf' }]];
+      return [[]];
+    }
     if (sql.includes('SELECT DISTINCT')) return [[]];
     if (sql.includes('faculty_publications')) return [[{ id: 1, faculty_id: 'EC0001', faculty_name: 'Test Faculty', title_of_paper: 'Test Paper', academic_year: '2026-27' }]];
     return [[{ id: 2, usn: '4JK25EC001', student_name: 'Test Student', semester: 3, category: 'Hackathons', title: 'Test Hackathon', has_certificate: 1 }]];
@@ -74,6 +77,38 @@ test('certificate access checks the activity ID together with the HOD department
   assert.equal(app.res.code, 404);
   assert.match(app.calls.at(-1).sql, /a.id = \? AND UPPER\(TRIM\(sp.branch\)\) IN/);
   assert.equal(app.calls.at(-1).params[0], 999);
+});
+
+test('certificate access supports PDF certificates and returns isPdf flag', async () => {
+  const app = setup();
+  app.req.params.id = '555';
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'hodActivitiesController.js'), 'utf8'), {
+    exports: app,
+    console: { error() {} },
+    require: (name) =>
+      name === '../config/db'
+        ? {
+            query: async (sql) => {
+              if (sql.includes('f.is_hod = TRUE')) return [[{ dept_code: 'EC', dept_name: 'Electronics & Communication Engineering' }]];
+              if (sql.includes('SELECT a.certificate_url')) return [[{ certificate_url: 'local/student/certificates/proof.pdf' }]];
+              return [[]];
+            },
+          }
+        : name === '../services/activityCertificates'
+          ? {
+              withCertificateUrl: (row) => ({
+                ...row,
+                certificate_public_id: row.certificate_url,
+                certificate_is_pdf: true,
+                certificate_url: 'http://localhost:5000/api/uploads/file?token=abc',
+              }),
+            }
+          : require(name),
+  });
+  await app.getStudentCertificate(app.req, app.res);
+  assert.equal(app.res.code, 200);
+  assert.equal(app.res.body.isPdf, true);
+  assert.equal(app.res.body.url, 'http://localhost:5000/api/uploads/file?token=abc');
 });
 
 test('rejects invalid pagination and semester values before listing records', async () => {

@@ -2884,7 +2884,7 @@ exports.addStudentActivity = async (req, res) => {
     if (!semester || !category || !title || !certificateUrl) {
       return res.status(400).json({
         message:
-          "Semester, category, activity title, and certificate image are mandatory.",
+          "Semester, category, activity title, and certificate proof are mandatory.",
       });
     }
 
