@@ -130,6 +130,7 @@ function loadController() {
       setTimeout,
       clearTimeout,
       Date,
+      Math,
       Number,
       String,
       Boolean,
@@ -190,6 +191,13 @@ test('faculty submits leave, HOD reviews it, and status reflects for faculty', a
   assert.equal(submitRes.out.statusCode, 201);
   assert.equal(submitRes.out.body.leaveRequest.status, 'Pending');
   assert.equal(submitRes.out.body.leaveRequest.deptCode, 'EC');
+  assert.equal(submitRes.out.body.leaveSummary.totalLeaves, 15);
+  assert.equal(submitRes.out.body.leaveSummary.leavesTaken, 0);
+  assert.equal(submitRes.out.body.leaveSummary.remainingLeaves, 15);
+  assert.equal(submitRes.out.body.leaveSummary.pendingCount, 1);
+  assert.equal(submitRes.out.body.leaveSummary.pendingDays, 2);
+  assert.equal(submitRes.out.body.leaveSummary.byType['Casual Leave'].pending, 2);
+  assert.equal(submitRes.out.body.leaveSummary.byType['Casual Leave'].taken, 0);
 
   const leaveId = submitRes.out.body.leaveRequest.id;
 
@@ -228,6 +236,13 @@ test('faculty submits leave, HOD reviews it, and status reflects for faculty', a
   assert.equal(approveRes.out.statusCode, 200);
   assert.equal(approveRes.out.body.leaveRequest.status, 'Approved');
   assert.equal(approveRes.out.body.leaveRequest.reviewedBy, 'HOD_EC');
+  assert.equal(approveRes.out.body.leaveSummary.totalLeaves, 15);
+  assert.equal(approveRes.out.body.leaveSummary.leavesTaken, 2);
+  assert.equal(approveRes.out.body.leaveSummary.remainingLeaves, 13);
+  assert.equal(approveRes.out.body.leaveSummary.pendingCount, 0);
+  assert.equal(approveRes.out.body.leaveSummary.pendingDays, 0);
+  assert.equal(approveRes.out.body.leaveSummary.byType['Casual Leave'].taken, 2);
+  assert.equal(approveRes.out.body.leaveSummary.byType['Casual Leave'].pending, 0);
 
   // 5. Re-reviewing an already approved leave is rejected with 409
   const duplicateRes = makeRes();
@@ -249,6 +264,76 @@ test('faculty submits leave, HOD reviews it, and status reflects for faculty', a
   );
   assert.equal(facListRes.out.statusCode, 200);
   assert.equal(facListRes.out.body.leaveRequests[0].status, 'Approved');
+  assert.equal(facListRes.out.body.leaveSummary.totalLeaves, 15);
+  assert.equal(facListRes.out.body.leaveSummary.leavesTaken, 2);
+  assert.equal(facListRes.out.body.leaveSummary.remainingLeaves, 13);
+  assert.equal(facListRes.out.body.leaveSummary.byType['Casual Leave'].taken, 2);
+  assert.equal(facListRes.out.body.leaveSummary.byType['On Duty Leave'].taken, 0);
+
+  // 7. Rejected leave does not deduct remaining balance
+  const secondSubmit = makeRes();
+  await ctrl.createFacultyLeave(
+    {
+      user: { id: 'FAC_EC_01', username: 'FAC_EC_01', role: 'faculty' },
+      body: {
+        leaveType: 'Medical Leave',
+        fromDate: '2026-12-25',
+        toDate: '2026-12-26',
+        numberOfDays: 2,
+        reason: 'Dental follow-up',
+      },
+    },
+    secondSubmit,
+  );
+  assert.equal(secondSubmit.out.statusCode, 201);
+  const rejectRes = makeRes();
+  await ctrl.reviewHodLeave(
+    {
+      user: { username: 'HOD_EC', role: 'hod' },
+      params: { id: String(secondSubmit.out.body.leaveRequest.id) },
+      body: { status: 'Rejected' },
+    },
+    rejectRes,
+  );
+  assert.equal(rejectRes.out.statusCode, 200);
+  assert.equal(rejectRes.out.body.leaveSummary.leavesTaken, 2);
+  assert.equal(rejectRes.out.body.leaveSummary.remainingLeaves, 13);
+  assert.equal(rejectRes.out.body.leaveSummary.byType['Medical Leave'].taken, 0);
+  assert.equal(rejectRes.out.body.leaveSummary.byType['Medical Leave'].pending, 0);
+
+  // 8. On Duty Leave submission & HOD approval updates OD summary & deducts balance
+  const odSubmit = makeRes();
+  await ctrl.createFacultyLeave(
+    {
+      user: { id: 'FAC_EC_01', username: 'FAC_EC_01', role: 'faculty' },
+      body: {
+        leaveType: 'On Duty Leave',
+        fromDate: '2026-12-28',
+        toDate: '2026-12-28',
+        numberOfDays: 1,
+        reason: 'VTU valuation duty',
+      },
+    },
+    odSubmit,
+  );
+  assert.equal(odSubmit.out.statusCode, 201);
+  assert.equal(odSubmit.out.body.leaveSummary.byType['On Duty Leave'].pending, 1);
+  assert.equal(odSubmit.out.body.leaveSummary.remainingLeaves, 13);
+
+  const odApprove = makeRes();
+  await ctrl.reviewHodLeave(
+    {
+      user: { username: 'HOD_EC', role: 'hod' },
+      params: { id: String(odSubmit.out.body.leaveRequest.id) },
+      body: { status: 'Approved' },
+    },
+    odApprove,
+  );
+  assert.equal(odApprove.out.statusCode, 200);
+  assert.equal(odApprove.out.body.leaveSummary.byType['On Duty Leave'].taken, 1);
+  assert.equal(odApprove.out.body.leaveSummary.byType['On Duty Leave'].pending, 0);
+  assert.equal(odApprove.out.body.leaveSummary.leavesTaken, 3);
+  assert.equal(odApprove.out.body.leaveSummary.remainingLeaves, 12);
 });
 
 test('faculty leave submission validates date order and required reason', async () => {

@@ -5,6 +5,64 @@ const {
 } = require('../services/departmentScope');
 
 const ALLOWED_REVIEW_STATUSES = new Set(['Approved', 'Rejected']);
+const TOTAL_ANNUAL_LEAVES = 15;
+const TRACKED_LEAVE_TYPES = [
+  'Casual Leave',
+  'Medical Leave',
+  'Special Casual Leave',
+  'Restricted Holidays',
+  'Earned Leave',
+  'On Duty Leave',
+];
+
+function roundLeaveDays(value) {
+  return Math.round(Number(value || 0) * 10) / 10;
+}
+
+function computeLeaveSummary(rows = [], totalLeaves = TOTAL_ANNUAL_LEAVES) {
+  let leavesTaken = 0;
+  let pendingDays = 0;
+  let approvedCount = 0;
+  let pendingCount = 0;
+  const byType = Object.fromEntries(
+    TRACKED_LEAVE_TYPES.map((type) => [type, { taken: 0, pending: 0 }]),
+  );
+
+  for (const row of rows) {
+    const status = String(row.status || 'Pending').trim();
+    const leaveType = String(row.leave_type ?? row.leaveType ?? '').trim();
+    const days = Number(row.number_of_days ?? row.numberOfDays ?? 0);
+    if (!Number.isFinite(days) || days <= 0) continue;
+
+    if (leaveType && !byType[leaveType]) {
+      byType[leaveType] = { taken: 0, pending: 0 };
+    }
+
+    if (status === 'Approved') {
+      leavesTaken += days;
+      approvedCount += 1;
+      if (leaveType) byType[leaveType].taken = roundLeaveDays(byType[leaveType].taken + days);
+    } else if (status === 'Pending') {
+      pendingDays += days;
+      pendingCount += 1;
+      if (leaveType) byType[leaveType].pending = roundLeaveDays(byType[leaveType].pending + days);
+    }
+  }
+
+  const roundedTaken = roundLeaveDays(leavesTaken);
+  const roundedPending = roundLeaveDays(pendingDays);
+  const remainingLeaves = roundLeaveDays(Math.max(0, totalLeaves - roundedTaken));
+
+  return {
+    totalLeaves,
+    leavesTaken: roundedTaken,
+    remainingLeaves,
+    approvedCount,
+    pendingCount,
+    pendingDays: roundedPending,
+    byType,
+  };
+}
 
 let leaveTablePromise;
 function ensureFacultyLeaveTable() {
@@ -203,6 +261,7 @@ exports.listFacultyLeaves = async (req, res) => {
     return res.json({
       success: true,
       leaveRequests: rows.map(formatLeaveRow),
+      leaveSummary: computeLeaveSummary(rows),
     });
   } catch (error) {
     console.error('Error loading faculty leave requests:', error);
@@ -375,10 +434,18 @@ exports.createFacultyLeave = async (req, res) => {
       [insertResult.insertId],
     );
 
+    const [facultyLeaveRows] = await db.query(
+      `SELECT id, leave_type, status, number_of_days
+       FROM faculty_leave_requests
+       WHERE UPPER(faculty_id) = ?`,
+      [facultyId],
+    );
+
     return res.status(201).json({
       success: true,
       message: 'Leave request submitted to the HOD.',
       leaveRequest: formatLeaveRow(createdRow),
+      leaveSummary: computeLeaveSummary(facultyLeaveRows),
     });
   } catch (error) {
     console.error('Error submitting faculty leave request:', error);
@@ -414,6 +481,7 @@ exports.listHodLeaves = async (req, res) => {
     return res.json({
       success: true,
       leaveRequests: rows.map(formatLeaveRow),
+      leaveSummary: computeLeaveSummary(rows),
     });
   } catch (error) {
     console.error('Error loading HOD leave requests:', error);
@@ -484,10 +552,18 @@ exports.reviewHodLeave = async (req, res) => {
       [id],
     );
 
+    const [facultyLeaveRows] = await db.query(
+      `SELECT id, leave_type, status, number_of_days
+       FROM faculty_leave_requests
+       WHERE UPPER(faculty_id) = ?`,
+      [String(updatedRow?.faculty_id || existing.faculty_id || '').trim().toUpperCase()],
+    );
+
     return res.json({
       success: true,
       message: `Leave request ${status.toLowerCase()}.`,
       leaveRequest: formatLeaveRow(updatedRow),
+      leaveSummary: computeLeaveSummary(facultyLeaveRows),
     });
   } catch (error) {
     console.error('Error updating HOD leave status:', error);

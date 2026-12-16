@@ -94,10 +94,12 @@ exports.getStudentCertificate = async (req, res) => {
       JOIN student_profiles sp ON ${textEqual('sp.usn', 'a.usn')} WHERE a.id = ? AND UPPER(TRIM(sp.branch)) IN (?) LIMIT 1`,
     [id, getStudentBranchValues(hod.dept_code, hod.dept_name)]);
     if (!row?.certificate_url) return res.status(404).json({ message: 'Certificate not found in your department.' });
-    const url = withCertificateUrl(row).certificate_url;
-    if (!url || !/^https:\/\//i.test(url) && !/^data:image\/(png|jpeg|webp);base64,/i.test(url)) return res.status(404).json({ message: 'Certificate is unavailable.' });
+    const withCert = withCertificateUrl(row);
+    const url = withCert.certificate_url;
+    if (!url || !/^https?:\/\//i.test(url) && !/^data:(image\/(png|jpeg|webp)|application\/pdf);base64,/i.test(url)) return res.status(404).json({ message: 'Certificate is unavailable.' });
+    const isPdf = Boolean(withCert.certificate_is_pdf || /\.pdf$/i.test(row.certificate_url) || /^data:application\/pdf;/i.test(url));
     res.set('Cache-Control', 'private, no-store');
-    return res.json({ url });
+    return res.json({ url, isPdf });
   } catch (error) {
     console.error('HOD certificate view failed:', error.code || error.message);
     return res.status(500).json({ message: 'Unable to load certificate.' });
