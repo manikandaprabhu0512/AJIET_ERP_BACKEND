@@ -8,6 +8,7 @@ const RENAMES = [
   ['HODICB', 'HODIC'],
   ['HODMBA', 'HODMB'],
   ['HODMCA', 'HODMC'],
+  ['HOD_EC', 'HODXY'],
 ];
 
 async function migrate(apply) {
@@ -17,7 +18,7 @@ async function migrate(apply) {
     const facultyColumns = columns.map(({ Field }) => Field);
     const [references] = await connection.query(`
       SELECT TABLE_NAME, COLUMN_NAME FROM information_schema.COLUMNS
-      WHERE TABLE_SCHEMA = DATABASE() AND COLUMN_NAME IN ('faculty_id', 'username')
+      WHERE TABLE_SCHEMA = DATABASE() AND COLUMN_NAME IN ('faculty_id', 'username', 'allocated_by')
       ORDER BY TABLE_NAME`);
     const affected = [];
     if (apply) await connection.beginTransaction();

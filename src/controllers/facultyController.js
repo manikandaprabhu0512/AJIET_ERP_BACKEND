@@ -4,6 +4,24 @@ const { prepareExperience, calculateExperience } = require('../services/facultyE
 const { prepareFacultyRegistration, visibleFacultyProfile } = require('../services/facultyRegistration');
 const { RegistrationImageError, uploadRegistrationImages, deleteRegistrationImages } = require('../services/registrationImages');
 
+const facultyDepartmentCodes = new Map([
+  ['Computer Science & Engineering', 'CSE'],
+  ['Computer Science & Engineering (Artificial Intelligence & Machine Learning)', 'CSEAIML'],
+  ['Computer Science & Engineering (IOT & Cyber Security including Blockchain Technology)', 'CSEIOT'],
+  ['Artificial Intelligence & Data Science', 'AIDS'],
+  ['Information Science & Engineering', 'ISE'],
+  ['Electronics & Communication Engineering', 'EC'],
+  ['Electronics Engineering (VLSI Design and Technology)', 'EVLSI'],
+  ['Civil Engineering', 'CE'],
+  ['Mechanical Engineering', 'ME'],
+  ['Master of Business Administration (MBA)', 'MBA'],
+  ['Master of Computer Applications (MCA)', 'MCA'],
+  ['Basic Science & Humanities (Physics)', 'BSH'],
+  ['Basic Science & Humanities (Chemistry)', 'BSH'],
+  ['Basic Science & Humanities (Mathematics)', 'BSH'],
+  ['Basic Science and Humanities (Others)', 'BH'],
+]);
+
 function parseFacultyMobile(rawMobile, rawCountryCode) {
   const raw = typeof rawMobile === 'string' ? rawMobile.trim() : '';
   const explicitCode = typeof rawCountryCode === 'string' ? rawCountryCode.trim() : '';
@@ -100,13 +118,17 @@ exports.registerFaculty = async (req, res) => {
        LIMIT 1`,
       [department]
     );
-    if (departmentRows.length === 0) {
+    const configuredDepartmentCode = facultyDepartmentCodes.get(department);
+    if (!configuredDepartmentCode && departmentRows.length === 0) {
       return res.status(400).json({
-        message: 'This faculty department is not configured for HOD subject allotment.'
+        message: 'Select a supported department for faculty registration.'
       });
     }
 
-    const departmentPrefix = String(departmentRows[0].dept_code).trim().toUpperCase().slice(0, 2);
+    const departmentCode = departmentRows.length
+      ? String(departmentRows[0].dept_code).trim().toUpperCase()
+      : configuredDepartmentCode;
+    const departmentPrefix = departmentCode.slice(0, 2);
     if (facultyId.slice(0, 2) !== departmentPrefix) {
       return res.status(400).json({
         message: `Faculty ID must start with ${departmentPrefix} for the selected department (e.g. ${departmentPrefix}0001).`,
@@ -158,6 +180,11 @@ exports.registerFaculty = async (req, res) => {
     connection = await db.getConnection();
     await connection.beginTransaction();
 
+    await connection.query(
+      'INSERT IGNORE INTO departments (dept_code, dept_name) VALUES (?, ?)',
+      [departmentCode, department],
+    );
+
     const [userResult] = await connection.query(
       `INSERT INTO users (username, email, password_hash, role, is_first_login)
        VALUES (?, ?, ?, 'faculty', TRUE)`,
@@ -172,7 +199,7 @@ exports.registerFaculty = async (req, res) => {
       [
         facultyId,
         `${title} ${fullName}`.trim(),
-        departmentRows[0].dept_code,
+        departmentCode,
         designation,
         email,
         parsedMobile.formatted,

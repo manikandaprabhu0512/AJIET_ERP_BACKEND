@@ -1408,7 +1408,7 @@ exports.saveAllocations = async (req, res) => {
     const academicYear =
       req.body.academicYear || req.body.academic_year || "2026-27";
     const allocatedBy =
-      req.body.allocatedBy || req.body.allocated_by || "HOD_EC";
+      req.body.allocatedBy || req.body.allocated_by || req.user?.username || "HODXY";
     const assignmentsList = req.body.assignments || req.body.allocations || [];
 
     if (!semester || !Array.isArray(assignmentsList)) {
@@ -2732,35 +2732,32 @@ exports.getStudentGrades = async (req, res) => {
       });
     }
 
-    // Get available semesters for this student
-    const [semRows] = await db.query(
-      `SELECT semester
-       FROM (
-         SELECT semester FROM student_academic_records WHERE UPPER(usn) = ?
-         UNION
-         SELECT semester FROM faculty_attendance_records WHERE UPPER(usn) = ?
-         UNION
-         SELECT semester FROM faculty_ia_marks WHERE UPPER(usn) = ?
-       ) AS available_semesters
-       ORDER BY semester ASC`,
-      [usn, usn, usn],
-    );
-
-    const availableSemesters = semRows.map((r) => r.semester);
-
-    // Query records
-    let query = "SELECT * FROM student_academic_records WHERE UPPER(usn) = ?";
-    const params = [usn];
-
-    if (semester) {
-      query += " AND semester = ?";
-      params.push(semester);
+    // The legacy grade view may not exist yet in a fresh installation.
+    let allRows = [];
+    try {
+      [allRows] = await db.query(
+        `SELECT * FROM student_academic_records WHERE UPPER(usn) = ?
+         ORDER BY semester ASC, subject_code ASC`,
+        [usn],
+      );
+    } catch (error) {
+      if (error.code !== "ER_NO_SUCH_TABLE") throw error;
     }
-
-    query += " ORDER BY semester ASC, subject_code ASC";
-
-    const [rows] = await db.query(query, params);
-    const facultyAssessments = await getFacultyAssessments(usn, semester);
+    const allFacultyAssessments = await getFacultyAssessments(usn);
+    const availableSemesters = [
+      ...new Set([
+        ...allRows.map((record) => Number(record.semester)),
+        ...allFacultyAssessments.map((record) => Number(record.semester)),
+      ]),
+    ].filter(Number.isFinite).sort((a, b) => a - b);
+    const rows = semester
+      ? allRows.filter((record) => Number(record.semester) === semester)
+      : allRows;
+    const facultyAssessments = semester
+      ? allFacultyAssessments.filter(
+          (record) => Number(record.semester) === semester,
+        )
+      : allFacultyAssessments;
 
     // Compute summary statistics if records exist
     let totalCredits = 0;
