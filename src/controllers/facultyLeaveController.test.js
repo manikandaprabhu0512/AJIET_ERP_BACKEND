@@ -14,12 +14,38 @@ function loadController() {
       if (sql.includes('CREATE TABLE IF NOT EXISTS faculty_leave_requests')) {
         return [{ warningStatus: 0 }];
       }
+      if (sql.includes('FROM faculty_profiles fp') && sql.includes('UPPER(fp.faculty_id) <> ?')) {
+        return [[
+          {
+            faculty_id: 'EC0002',
+            name: 'Dr. Ananya Rao',
+            designation: 'Associate Professor',
+            department: 'Electronics & Communication Engineering',
+          },
+        ]];
+      }
       if (sql.includes('FROM faculty_profiles fp')) {
         return [[{
           faculty_id: params[0],
           full_name: 'Mr. Nikhil',
           department: 'Electronics & Communication Engineering',
         }]];
+      }
+      if (sql.includes('FROM faculty f') && sql.includes('is_hod = FALSE')) {
+        return [[
+          {
+            faculty_id: 'EC001',
+            name: 'Dr. Prasanna Kumar',
+            designation: 'Professor',
+            department: 'Electronics & Communication Engineering',
+          },
+          {
+            faculty_id: 'EC0002',
+            name: 'Dr. Ananya Rao',
+            designation: 'Associate Professor',
+            department: 'Electronics & Communication Engineering',
+          },
+        ]];
       }
       if (sql.includes('FROM faculty f') && sql.includes('f.is_hod = TRUE')) {
         if (params[0] === 'HOD_CS') {
@@ -258,4 +284,23 @@ test('faculty leave submission validates date order and required reason', async 
     missingReasonRes,
   );
   assert.equal(missingReasonRes.out.statusCode, 400);
+});
+
+test('listDepartmentColleagues returns deduplicated peers in same department excluding caller', async () => {
+  const ctrl = loadController();
+  const res = makeRes();
+  await ctrl.listDepartmentColleagues(
+    { user: { id: 'EC0001', username: 'EC0001', role: 'faculty' } },
+    res,
+  );
+  assert.equal(res.out.statusCode, 200);
+  assert.equal(res.out.body.deptCode, 'EC');
+  assert.deepEqual(
+    res.out.body.colleagues.map((c) => c.facultyId),
+    ['EC0002', 'EC001'],
+  );
+  assert.equal(
+    res.out.body.colleagues[0].department,
+    'Electronics & Communication Engineering',
+  );
 });

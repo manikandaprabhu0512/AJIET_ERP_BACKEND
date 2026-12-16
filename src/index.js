@@ -4,6 +4,10 @@ require('dotenv').config();
 
 const authRoutes = require('./routes/authRoutes');
 const academicRoutes = require('./routes/academicRoutes');
+const superAdminRoutes = require('./routes/superAdminRoutes');
+const db = require('./config/db');
+const { ensureDefaultSuperAdmin } = require('./services/superAdminSeed');
+const { ensureAccountBlockColumns } = require('./services/accountBlockSchema');
 
 const app = express();
 require('./config/proxy').configureProxy(app);
@@ -46,6 +50,7 @@ app.use('/uploads/branding', express.static(require('node:path').join(localFiles
 // Mount Routes
 app.use('/api/auth', authRoutes);
 app.use('/api/academic', academicRoutes);
+app.use('/api/superadmin', superAdminRoutes);
 
 // 404 Handler
 app.use((req, res) => {
@@ -64,4 +69,10 @@ app.use((err, req, res, next) => {
 // Start Server
 app.listen(PORT, () => {
   console.log(`🚀 AJIET ERP Backend running on http://localhost:${PORT}`);
+  Promise.all([
+    ensureDefaultSuperAdmin(db),
+    ensureAccountBlockColumns(db),
+  ]).catch((err) => {
+    console.error('Failed to initialize Super Admin startup state:', err.message);
+  });
 });

@@ -7,6 +7,8 @@ const firstLogin = createFirstLoginService(db, sendFirstLoginOtp);
 const { createHodProfileService } = require('../services/hodProfiles');
 const hodProfiles = createHodProfileService(db);
 const { RegistrationImageError, uploadRegistrationImages, deleteRegistrationImages } = require('../services/registrationImages');
+const { ensureDefaultSuperAdmin } = require('../services/superAdminSeed');
+const { ensureAccountBlockColumns } = require('../services/accountBlockSchema');
 
 // Helper to generate JWT token
 const generateToken = (user) => {
@@ -281,9 +283,14 @@ exports.login = async (req, res) => {
       return res.status(400).json({ message: 'Identifier and Password are required.' });
     }
 
-    // A. Check student users table first
+    if (cleanUsername === 'ADMIN' || cleanUsername === 'ADMIN@AJIET.EDU.IN') {
+      await ensureDefaultSuperAdmin(db);
+    }
+    await ensureAccountBlockColumns(db);
+
+    // A. Check users table first (Students, Registered Faculty, Super Admin)
     const [userRows] = await db.query(
-      `SELECT u.id, u.username, u.email, u.password_hash, u.role, u.is_first_login,
+      `SELECT u.id, u.username, u.email, u.password_hash, u.role, u.is_first_login, u.is_blocked,
               sp.full_name AS student_full_name, sp.branch, sp.section,
               sp.current_semester, sp.academic_year,
               fp.title AS faculty_title, fp.full_name AS faculty_full_name,
@@ -291,9 +298,9 @@ exports.login = async (req, res) => {
        FROM users u
        LEFT JOIN student_profiles sp ON u.id = sp.user_id
        LEFT JOIN faculty_profiles fp ON u.id = fp.user_id
-       WHERE UPPER(u.username) = ?
+       WHERE UPPER(u.username) = ? OR UPPER(u.email) = ?
        LIMIT 1`,
-      [cleanUsername]
+      [cleanUsername, cleanUsername]
     );
 
     if (userRows.length > 0) {
@@ -306,9 +313,15 @@ exports.login = async (req, res) => {
       if (!isPasswordValid) {
         return res.status(401).json({ message: 'Invalid credentials. Incorrect password.' });
       }
+      if (user.is_blocked) {
+        return res.status(403).json({
+          message: 'Your account has been restricted by the Super Admin.',
+        });
+      }
 
 
-      const requiresFirstTimeFlow = Boolean(user.is_first_login);
+      const requiresFirstTimeFlow =
+        user.role === 'superadmin' ? false : Boolean(user.is_first_login);
 
       const response = {
         message: 'Login successful.',
@@ -318,14 +331,19 @@ exports.login = async (req, res) => {
           username: user.username,
           email: user.email,
           role: user.role,
+          subRole: user.role === 'superadmin' ? 'Super Admin' : undefined,
           category: user.role === 'faculty' ? 'faculty' : user.role,
           isFirstLogin: requiresFirstTimeFlow,
-          name: user.role === 'faculty'
-            ? `${user.faculty_title || ''} ${user.faculty_full_name || user.username}`.trim()
-            : user.student_full_name || user.username,
+          name: user.role === 'superadmin'
+            ? 'Super Admin'
+            : user.role === 'faculty'
+              ? `${user.faculty_title || ''} ${user.faculty_full_name || user.username}`.trim()
+              : user.student_full_name || user.username,
           department: user.faculty_department || '',
           deptName: user.faculty_department || '',
-          designation: user.faculty_designation || '',
+          designation: user.role === 'superadmin'
+            ? 'System Administrator'
+            : user.faculty_designation || '',
           branch: user.branch || '',
           section: user.section || '',
           currentSemester: user.current_semester || 'Semester 1',
@@ -346,7 +364,7 @@ exports.login = async (req, res) => {
     // B. Check faculty / HOD table
     const [facultyRows] = await db.query(
       `SELECT f.faculty_id, f.name, f.dept_code, f.designation, f.email, f.password_hash,
-              f.is_hod, f.is_first_login, d.dept_name
+              f.is_hod, f.is_first_login, f.is_blocked, d.dept_name
        FROM faculty f
        JOIN departments d ON f.dept_code = d.dept_code
        WHERE UPPER(f.faculty_id) = ?
@@ -363,6 +381,11 @@ exports.login = async (req, res) => {
 
       if (!isPasswordValid) {
         return res.status(401).json({ message: 'Invalid credentials. Incorrect password.' });
+      }
+      if (faculty.is_blocked) {
+        return res.status(403).json({
+          message: 'Your account has been restricted by the Super Admin.',
+        });
       }
 
       const role = faculty.is_hod ? 'hod' : 'faculty';

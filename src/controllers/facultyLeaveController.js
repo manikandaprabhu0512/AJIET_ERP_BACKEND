@@ -1,5 +1,8 @@
 const db = require('../config/db');
-const { facultyDepartmentAliases } = require('../services/departmentScope');
+const {
+  facultyDepartmentAliases,
+  getFacultyDepartmentFilter,
+} = require('../services/departmentScope');
 
 const ALLOWED_REVIEW_STATUSES = new Set(['Approved', 'Rejected']);
 
@@ -204,6 +207,97 @@ exports.listFacultyLeaves = async (req, res) => {
   } catch (error) {
     console.error('Error loading faculty leave requests:', error);
     return res.status(500).json({ message: 'Failed to load leave requests.' });
+  }
+};
+
+exports.listDepartmentColleagues = async (req, res) => {
+  try {
+    if (req.user?.role !== 'faculty') {
+      return res.status(403).json({ message: 'Faculty access is required.' });
+    }
+    const facultyId = String(req.user?.username || req.user?.id || '')
+      .trim()
+      .toUpperCase();
+    if (!facultyId) {
+      return res.status(400).json({ message: 'Faculty ID is unavailable.' });
+    }
+
+    const { department, deptCode } = await resolveFacultyDetails(facultyId);
+    if (!deptCode) {
+      return res.json({
+        success: true,
+        deptCode: '',
+        department,
+        colleagues: [],
+      });
+    }
+
+    const departmentFilter = getFacultyDepartmentFilter(deptCode);
+    const [profileRows] = await db.query(
+      `SELECT fp.faculty_id,
+              CONCAT_WS(' ', NULLIF(fp.title, ''), fp.full_name) AS name,
+              fp.designation,
+              COALESCE(NULLIF(TRIM(fp.department), ''), d.dept_name) AS department
+       FROM faculty_profiles fp
+       JOIN users u ON u.id = fp.user_id AND u.role = 'faculty'
+       JOIN departments d ON d.dept_code = ?
+       WHERE ${departmentFilter.sql}
+         AND UPPER(fp.faculty_id) <> ?
+         AND UPPER(COALESCE(fp.designation, '')) NOT LIKE '%HOD%'`,
+      [deptCode, ...departmentFilter.values, facultyId],
+    );
+
+    const [facultyRows] = await db.query(
+      `SELECT f.faculty_id,
+              f.name,
+              f.designation,
+              COALESCE(NULLIF(TRIM(d.dept_name), ''), f.dept_code) AS department
+       FROM faculty f
+       LEFT JOIN departments d ON d.dept_code = f.dept_code
+       WHERE UPPER(TRIM(f.dept_code)) = ?
+         AND f.is_hod = FALSE
+         AND UPPER(f.faculty_id) <> ?`,
+      [deptCode, facultyId],
+    );
+
+    const merged = new Map();
+    for (const row of facultyRows) {
+      const id = String(row.faculty_id || '').trim().toUpperCase();
+      if (!id) continue;
+      merged.set(id, {
+        facultyId: id,
+        name: String(row.name || id).trim(),
+        designation: String(row.designation || '').trim(),
+        department: String(row.department || department || deptCode).trim(),
+        deptCode,
+      });
+    }
+    for (const row of profileRows) {
+      const id = String(row.faculty_id || '').trim().toUpperCase();
+      if (!id) continue;
+      merged.set(id, {
+        facultyId: id,
+        name: String(row.name || id).trim(),
+        designation: String(row.designation || '').trim(),
+        department: String(row.department || department || deptCode).trim(),
+        deptCode,
+      });
+    }
+
+    const colleagues = Array.from(merged.values()).sort((a, b) =>
+      a.name.localeCompare(b.name),
+    );
+
+    res.set('Cache-Control', 'no-store');
+    return res.json({
+      success: true,
+      deptCode,
+      department,
+      colleagues,
+    });
+  } catch (error) {
+    console.error('Error loading department colleagues:', error);
+    return res.status(500).json({ message: 'Failed to load department faculty list.' });
   }
 };
 
