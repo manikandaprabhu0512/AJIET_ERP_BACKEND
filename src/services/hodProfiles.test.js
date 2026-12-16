@@ -24,12 +24,13 @@ function fixture() {
   return { row, writes, service: createHodProfileService(db, () => time), advance: ms => { time += ms; } };
 }
 
-test('seed list contains exactly the nine supplied HODs and one isolated dummy', () => {
-  assert.equal(HOD_ACCOUNTS.length, 10);
-  assert.equal(new Set(HOD_ACCOUNTS.map(a => a.username)).size, 10);
+test('seed list contains the HODs with supplied email addresses', () => {
+  assert.equal(HOD_ACCOUNTS.length, 11);
+  assert.equal(new Set(HOD_ACCOUNTS.map(a => a.username)).size, 11);
   assert.equal(HOD_ACCOUNTS.find(a => a.username === 'HODME').email, 'hodmech@ajiet.edu.in');
-  assert.deepEqual(HOD_ACCOUNTS.find(a => a.username === 'HODDUMMY'), { username: 'HODDUMMY', email: 'ic@ajiet.edu.in', deptCode: 'TEST' });
-  assert.ok(!HOD_ACCOUNTS.some(a => ['HODISE', 'HODVLSI', 'HODPHY', 'HODCH', 'HODMATH'].includes(a.username)));
+  assert.deepEqual(HOD_ACCOUNTS.find(a => a.username === 'HODIS'), { username: 'HODIS', email: 'hodise@ajiet.edu.in', deptCode: 'ISE' });
+  assert.deepEqual(HOD_ACCOUNTS.find(a => a.username === 'HODXY'), { username: 'HODXY', email: 'ajieterp@ajiet.edu.in', deptCode: 'TEST' });
+  assert.ok(!HOD_ACCOUNTS.some(a => ['HODDUMMY', 'HODVL', 'HODPH', 'HODCH', 'HODMT'].includes(a.username)));
 });
 
 test('required profile fields validate while photo and appointment date remain optional', () => {

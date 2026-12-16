@@ -12,6 +12,7 @@ const departments = [
     name: 'Computer Science & Engineering (IoT & Cyber Security including Blockchain Technology)',
   },
   { code: 'AIDS', name: 'Artificial Intelligence & Data Science' },
+  { code: 'EC', name: 'Electronics & Communication Engineering' },
   {
     code: 'EVLSI',
     name: 'Electronics Engineering (VLSI Design and Technology)',
@@ -19,6 +20,7 @@ const departments = [
   { code: 'ISE', name: 'Information Science & Engineering' },
   { code: 'ME', name: 'Mechanical Engineering' },
   { code: 'BSH', name: 'Basic Science and Humanity' },
+  { code: 'BH', name: 'Basic Science and Humanities (Others)' },
   { code: 'MBA', name: 'Master of Business Administration (MBA) - PG' },
   { code: 'MCA', name: 'Master of Computer Applications (MCA) - PG' },
 ];
@@ -54,7 +56,7 @@ async function seedDepartments() {
 
     await connection.commit();
     console.log(
-      `✅ Department records ready: inserted ${inserted}; EC was left unchanged.`
+      `✅ Department records ready: inserted ${inserted}; existing records preserved.`
     );
   } catch (err) {
     if (connection) await connection.rollback();
