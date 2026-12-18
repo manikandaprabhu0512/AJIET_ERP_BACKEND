@@ -23,10 +23,10 @@ module.exports = async function verifyToken(req, res, next) {
   try {
     await ensureAccountBlockColumns(db);
     if (decoded.role === 'hod') {
-      const [[hod]] = await db.query(`SELECT f.is_first_login, f.is_blocked, hp.is_active, hp.completed_at FROM faculty f
-        JOIN hod_profiles hp ON hp.faculty_id = f.faculty_id WHERE f.faculty_id = ? AND f.is_hod = TRUE`, [decoded.username]);
+      const [[hod]] = await db.query(`SELECT f.is_first_login, f.is_blocked, hp.is_active FROM faculty f
+        LEFT JOIN hod_profiles hp ON hp.faculty_id = f.faculty_id WHERE f.faculty_id = ? AND f.is_hod = TRUE`, [decoded.username]);
       if (!hod || hod.is_blocked) return res.status(403).json({ message: 'Your account has been restricted by the Super Admin.' });
-      if (hod.is_first_login || !hod.is_active || !hod.completed_at) return res.status(403).json({ message: 'Complete HOD verification and profile setup before accessing the portal.' });
+      if (hod.is_first_login || hod.is_active === 0 || hod.is_active === false) return res.status(403).json({ message: 'Complete HOD email verification or contact the administrator if this account is inactive.' });
     }
     if (decoded.role === 'superadmin') {
       const [[adminRow]] = await db.query(

@@ -13,6 +13,7 @@ function requireSuperAdmin(req, res, next) {
 router.use(verifyToken, requireSuperAdmin);
 
 router.get('/directory', superAdminController.getDirectory);
+router.get('/:role/:id/password', superAdminController.getPassword);
 router.put('/students/:id', superAdminController.updateStudent);
 router.put('/faculties/:id', superAdminController.updateFaculty);
 router.put('/hods/:id', superAdminController.updateHod);

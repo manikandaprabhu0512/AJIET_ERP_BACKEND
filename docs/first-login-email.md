@@ -1,6 +1,6 @@
 # Student, faculty and HOD first-login email verification
 
-First login verifies the initial password, emails a six-digit OTP to the email stored on the account, verifies that OTP on the backend, and requires a new password. Only then does the backend return a dashboard JWT. Returning users continue to log in normally. Forgot Password email integration is deferred. HOD accounts also complete a profile before returning to login.
+First login verifies the initial password, emails a six-digit OTP to the email stored on the account, verifies that OTP on the backend, and requires a new password. Only then does the backend return a dashboard JWT. Returning users continue to log in normally. Forgot Password email integration is deferred. HOD accounts enter the dashboard after password setup without a separate profile form.
 
 ## Gmail configuration
 
@@ -51,9 +51,9 @@ node --test src/services/firstLoginOtp.test.js src/controllers/firstLoginAuth.te
 Automated tests use mocked delivery. After configuring Gmail, manually verify first login with a test student and test faculty account using their registered email, then log in again with the new password. Actual Gmail delivery cannot be checked until the placeholders are replaced.
 
 
-## HOD provisioning and profile completion
+## HOD provisioning
 
-On each deployed database, run `node seed_departments.js` before `node migrations/migrate_hod_onboarding.js` (after the OTP migration). The department seed includes EC and BH and preserves existing department rows. The HOD migration creates the eleven logins with supplied email addresses below; initial passwords equal their usernames and are stored as bcrypt hashes. It preserves existing passwords and profiles on subsequent runs, and stops on conflicting login details. Run these commands with the server's production `DB_NAME`; pushing code through Git does not copy database rows. Do not run `seed_academic.js` for this purpose: that script also creates sample faculty and other academic data.
+On each deployed database, run `node seed_departments.js` before `node migrations/migrate_hod_onboarding.js` (after the OTP migration). The department seed includes EC and BH and preserves existing department rows. The HOD migration creates the twelve logins with supplied email addresses below; initial passwords equal their usernames and are stored as plain text. It preserves existing passwords and profiles on subsequent runs, and stops on conflicting login details. Run these commands with the server's production `DB_NAME`; pushing code through Git does not copy database rows. Do not run `seed_academic.js` for this purpose: that script also creates sample faculty and other academic data.
 
 | Login | Registered email | Department code |
 | --- | --- | --- |
@@ -68,14 +68,13 @@ On each deployed database, run `node seed_departments.js` before `node migration
 | HODCV | hodcivil@ajiet.edu.in | CE |
 | HODIS | hodise@ajiet.edu.in | ISE |
 | HODXY | ajieterp@ajiet.edu.in | TEST |
+| HODAB | mmanikandap.ei20@rvce.edu.in | TEST |
 
 No accounts are created for departments without supplied email addresses. The TEST department isolates HODXY from actual department records. If HODXY already exists in another database with a different email address, the migration stops without changing its password or profile; resolve that email deliberately before rerunning.
 
-HOD flow: initial credentials -> email OTP -> new password -> profile popup -> return to login -> sign in with the new password. Profile completion requires title, full name and mobile number. HOD appointment date, photo and signature are optional. Full names are stored in uppercase. Mobile numbers use the same country selector as signup; India requires exactly 10 digits, and international numbers require 6 or more national digits with a maximum of 15 digits including the country code. Optional photo and signature uploads use the existing private local upload storage with JPEG/PNG/WebP validation and a 2 MB limit.
+HOD flow: initial credentials -> email OTP -> new password -> dashboard. The existing faculty and department records supply the HOD identity shown in the portal; profile completion is not required.
 
-Profile setup uses a separate opaque grant, stored hashed, expiring after 30 minutes. It cannot authorize dashboard requests. The profile endpoint takes only permitted personal fields; official email, department, designation and account status cannot be changed through it. Saving consumes the grant. No dashboard JWT is issued until a subsequent login with a completed, active profile. Closing or refreshing before profile completion is safe: login with the new password reopens setup. Existing HOD accounts can complete missing profile details without resetting their current password.
-
-Administrators can deactivate an HOD via `hod_profiles.is_active`; there is no self-service status control. Protected routes check this flag and profile completion, including for previously issued HOD tokens.
+Administrators can deactivate an HOD via `hod_profiles.is_active`; there is no self-service status control. Protected routes check this flag and first-login verification, including for previously issued HOD tokens.
 
 For an existing HOD database, run `node migrations/migrate_hod_signature_country.js` before restarting the backend after the country-code/signature update. This migration adds columns without resetting accounts or profiles. Signature files are stored as private local images, with only their local file references in the database.
 

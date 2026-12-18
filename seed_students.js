@@ -1,4 +1,3 @@
-const bcrypt = require('bcryptjs');
 const db = require('./src/config/db');
 
 const studentsData = [
@@ -118,7 +117,7 @@ async function seedStudents() {
   console.log('--- Starting Student Seeding for 10 EC Students (4JK25EC001 - 4JK25EC010) ---');
 
   for (const s of studentsData) {
-    const passwordHash = await bcrypt.hash(s.usn, 10);
+    const passwordHash = s.usn;
 
     // 1. Check or Insert into users table
     const [existing] = await db.query('SELECT id FROM users WHERE username = ?', [s.usn]);

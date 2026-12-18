@@ -49,6 +49,7 @@ function elapsedYears(start, end) {
 
 function calculateExperience(profile, now = new Date()) {
   const total = (values) => Number(EXPERIENCE_FIELDS.reduce((sum, field) => {
+    if (field === 'researchExpYears') return sum;
     const years = Number(values[field] || 0);
     return sum + (Number.isFinite(years) && years >= 0 ? years : 0);
   }, 0).toFixed(2));

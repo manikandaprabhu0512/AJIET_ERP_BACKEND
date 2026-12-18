@@ -5,7 +5,7 @@ const fail = (message, status = 422) =>
 const normalize = (value) =>
   String(value).normalize("NFKC").replace(/\s+/g, " ").trim();
 
-async function extractSyllabusText(file) {
+async function extractSyllabusText(file, options = {}) {
   if (!file?.buffer?.length || file.buffer.length > 5 * 1024 * 1024)
     throw fail("Upload a syllabus PDF or TXT file up to 5 MB.", 400);
   if (/\.txt$/i.test(file.originalname)) return file.buffer.toString("utf8");
@@ -19,7 +19,7 @@ async function extractSyllabusText(file) {
     const info = await parser.getInfo();
     if (info.total > 40)
       throw fail("Upload a syllabus with at most 40 pages.", 400);
-    return (await parser.getText()).text;
+    return await require('./syllabusOcr').extractPdfPages(parser, options);
   } catch (error) {
     if (error.status) throw error;
     throw fail(
@@ -47,7 +47,7 @@ function parseTheorySyllabus(text) {
     headings.some((match, index) => Number(match[1]) !== index + 1)
   ) {
     throw fail(
-      "The syllabus must contain five readable theory modules in order (Module 1 to Module 5). Scanned PDFs need selectable text before generation.",
+      "The syllabus must contain five readable theory modules in order (Module 1 to Module 5). Please check that all five modules are visible in the uploaded syllabus.",
     );
   }
   const preface = cleaned.slice(0, headings[0].index);
@@ -178,20 +178,12 @@ function validatePlan(data, syllabus, totalHours) {
         "The generated plan did not cover all five modules. Please generate again.",
         502,
       );
-    const methods = module.teachingMethods || syllabus.teachingMethods;
-    const teachingMode = /chalk\s*(?:and|&)\s*talk/i.test(methods)
-      ? "Chalk & Talk"
-      : /youtube|video/i.test(methods)
-        ? "Video Presentation"
-        : /lecture/i.test(methods)
-          ? "Lecture"
-          : "";
     return {
       hourNo: index + 1,
       sessionType: "Theory",
       moduleLabel: `Module ${module.number}`,
       moduleTitle,
-      teachingMode,
+      teachingMode: "Chalk / Talk",
       plannedTopic: topic,
       actualTopic: "",
       status: "",
@@ -222,6 +214,7 @@ async function generateTheoryPlan({
   file,
   totalHours,
   subjectName,
+  syllabusText,
   fetchImpl = fetch,
   env = process.env,
 }) {
@@ -230,13 +223,13 @@ async function generateTheoryPlan({
       "Enter a whole number of theory hours between 5 and 120 to cover all five modules.",
       400,
     );
-  const key = String(env.groq_api_key || env.GROQ_API_KEY || "").trim();
+  const key = String(env.OPENAI_API_KEY || "").trim();
   if (!key || /replace|sample|your[_-]|placeholder/i.test(key))
     throw fail(
-      "Theory generation is not configured. Add your real groq_api_key to the backend .env and restart the backend.",
+      "Theory generation is not configured. Add your OPENAI_API_KEY to the backend .env and restart the backend.",
       503,
     );
-  const syllabus = parseTheorySyllabus(await extractSyllabusText(file));
+  const syllabus = parseTheorySyllabus(syllabusText ?? await extractSyllabusText(file, { env, fetchImpl }));
   const hours = allocateModuleHours(syllabus.modules, totalHours);
   const lectures = [];
   for (const [moduleIndex, module] of syllabus.modules.entries()) {
@@ -279,7 +272,7 @@ async function generateTheoryPlan({
       let response;
       try {
         response = await fetchImpl(
-          "https://api.groq.com/openai/v1/chat/completions",
+          "https://api.openai.com/v1/chat/completions",
           {
             method: "POST",
             headers: {
@@ -288,8 +281,7 @@ async function generateTheoryPlan({
             },
             signal: AbortSignal.timeout(60000),
             body: JSON.stringify({
-              model: env.GROQ_MODEL || "openai/gpt-oss-120b",
-              reasoning_effort: "low",
+              model: env.OPENAI_MODEL || "gpt-4.1-mini",
               temperature: 0.2,
               max_completion_tokens: Math.min(6000, 500 + keys.length * 90),
               response_format: {
@@ -306,7 +298,7 @@ async function generateTheoryPlan({
         );
       } catch {
         throw fail(
-          "Unable to reach Groq or generation timed out. Please try again.",
+          "Unable to reach OpenAI or generation timed out. Please try again.",
           504,
         );
       }
@@ -314,10 +306,10 @@ async function generateTheoryPlan({
         if (response.status === 413)
           throw Object.assign(
             fail(
-              "This module exceeds the configured Groq token limit. Use a shorter syllabus or a model/account with a higher allowance.",
+              "This module exceeds the configured OpenAI token limit. Use a shorter syllabus or a model/account with a higher allowance.",
               422,
             ),
-            { code: "GROQ_TOKEN_LIMIT" },
+            { code: "OPENAI_TOKEN_LIMIT" },
           );
         if (response.status === 429) {
           const retry = Number(response.headers?.get("retry-after"));
@@ -325,19 +317,19 @@ async function generateTheoryPlan({
             Number.isFinite(retry) && retry > 0 ? Math.ceil(retry) : null;
           throw Object.assign(
             fail(
-              `Groq has reached its request or token quota.${retryAfter ? ` Try again in ${retryAfter} seconds.` : " Wait before retrying, or check your Groq account limits."}`,
+              `OpenAI has reached its request or token quota.${retryAfter ? ` Try again in ${retryAfter} seconds.` : " Wait before retrying, or check your OpenAI account limits."}`,
               429,
             ),
-            { code: "GROQ_RATE_LIMIT", retryAfter },
+            { code: "OPENAI_RATE_LIMIT", retryAfter },
           );
         }
         if ([401, 403].includes(response.status))
           throw fail(
-            "Groq rejected the API key. Check groq_api_key in the backend .env.",
+            "OpenAI rejected the API key. Check OPENAI_API_KEY in the backend .env.",
             503,
           );
         throw fail(
-          `Groq could not generate Module ${module.number}. Please try again.`,
+          `OpenAI could not generate Module ${module.number}. Please try again.`,
           502,
         );
       }
@@ -382,7 +374,7 @@ async function generateTheoryPlan({
           throw error.status
             ? error
             : fail(
-                `Groq returned an unreadable Module ${module.number} plan. Please generate again.`,
+                `OpenAI returned an unreadable Module ${module.number} plan. Please generate again.`,
                 502,
               );
         messages.push({
@@ -397,7 +389,7 @@ async function generateTheoryPlan({
     generatedAt: new Date().toISOString(),
     usedFallback: false,
     moduleCount: 5,
-    provider: "groq",
+    provider: "openai",
   };
 }
 

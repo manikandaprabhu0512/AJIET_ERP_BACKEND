@@ -1,4 +1,4 @@
-const bcrypt = require('bcryptjs');
+const { matchesPassword } = require('../services/passwords');
 const jwt = require('jsonwebtoken');
 const db = require('../config/db');
 const { createFirstLoginService } = require('../services/firstLoginOtp');
@@ -139,8 +139,7 @@ exports.registerStudent = async (req, res) => {
     }
 
     // Hash password
-    const salt = await bcrypt.genSalt(10);
-    const passwordHash = await bcrypt.hash(rawPassword, salt);
+    const passwordHash = rawPassword;
     const [photoPublicId, signaturePublicId] = await uploadRegistrationImages(req.files, 'student', uploadedIds);
 
     connection = await db.getConnection();
@@ -308,7 +307,7 @@ exports.login = async (req, res) => {
       if (user.role === 'faculty' && !/^[A-Z]{2}\d{4}$/.test(cleanUsername)) {
         return res.status(400).json({ message: 'Faculty ID must be exactly 2 department letters followed by 4 digits (e.g. EC0001).' });
       }
-      const isPasswordValid = await bcrypt.compare(password, user.password_hash);
+      const isPasswordValid = await matchesPassword(password, user.password_hash);
 
       if (!isPasswordValid) {
         return res.status(401).json({ message: 'Invalid credentials. Incorrect password.' });
@@ -355,7 +354,6 @@ exports.login = async (req, res) => {
       }
       if (response.user.role === 'hod') {
         const setup = await hodProfiles.prepareLogin(response.user);
-        if (setup.requiresProfileCompletion) return res.json(setup);
         response.user = setup.user;
       }
       return res.json({ ...response, token: generateToken(response.user) });
@@ -377,7 +375,7 @@ exports.login = async (req, res) => {
       if (!faculty.is_hod && !/^[A-Z]{2}\d{4}$/.test(cleanUsername)) {
         return res.status(400).json({ message: 'Faculty ID must be exactly 2 department letters followed by 4 digits (e.g. EC0001).' });
       }
-      const isPasswordValid = await bcrypt.compare(password, faculty.password_hash);
+      const isPasswordValid = await matchesPassword(password, faculty.password_hash);
 
       if (!isPasswordValid) {
         return res.status(401).json({ message: 'Invalid credentials. Incorrect password.' });
@@ -426,7 +424,6 @@ exports.login = async (req, res) => {
       }
       if (response.user.role === 'hod') {
         const setup = await hodProfiles.prepareLogin(response.user);
-        if (setup.requiresProfileCompletion) return res.json(setup);
         response.user = setup.user;
       }
       return res.json({ ...response, token: generateToken(response.user) });
@@ -456,8 +453,7 @@ exports.updatePassword = async (req, res) => {
       return res.status(403).json({ message: 'Email verification is required. Complete the first-login flow; password recovery is not yet available.' });
     }
 
-    const salt = await bcrypt.genSalt(10);
-    const passwordHash = await bcrypt.hash(newPassword, salt);
+    const passwordHash = newPassword;
 
     // Try updating student user first
     const [userResult] = await db.query(
@@ -539,13 +535,12 @@ exports.changePassword = async (req, res) => {
       return res.status(404).json({ message: 'User account not found.' });
     }
 
-    const isMatch = await bcrypt.compare(currentPassword, userRows[0].password_hash || '');
+    const isMatch = await matchesPassword(currentPassword, userRows[0].password_hash || '');
     if (!isMatch) {
       return res.status(400).json({ message: 'Current password is incorrect.' });
     }
 
-    const salt = await bcrypt.genSalt(10);
-    const nextHash = await bcrypt.hash(newPassword, salt);
+    const nextHash = newPassword;
 
     connection = await db.getConnection();
     await connection.beginTransaction();
@@ -574,13 +569,13 @@ exports.changePassword = async (req, res) => {
 
 // These tokens are opaque, purpose-limited challenges, never dashboard JWTs.
 for (const [name, operation] of Object.entries({
-  resendFirstLoginOtp: req => firstLogin.resend(req.body.challengeToken),
+  resendFirstLoginOtp: req => firstLogin.resend(req.body.challengeToken, req.body.channel),
   updateFirstLoginEmail: req => firstLogin.updateEmail(req.body.challengeToken, req.body.email),
-  verifyFirstLoginOtp: req => firstLogin.verify(req.body.challengeToken, req.body.otp),
+  verifyFirstLoginOtp: req => firstLogin.verify(req.body.challengeToken, req.body.otp, req.body.mobileOtp),
   completeFirstLogin: async req => {
     const user = await firstLogin.complete(req.body.challengeToken, req.body.passwordToken, req.body.newPassword);
-    if (user.role === 'hod') return hodProfiles.prepareLogin(user);
-    return { user, token: generateToken(user), message: 'Password updated successfully.' };
+    const readyUser = user.role === 'hod' ? (await hodProfiles.prepareLogin(user)).user : user;
+    return { user: readyUser, token: generateToken(readyUser), message: 'Password updated successfully.' };
   },
 })) {
   exports[name] = async (req, res) => {

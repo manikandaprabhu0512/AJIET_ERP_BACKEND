@@ -1,7 +1,7 @@
 // Explicit testing utility. Dry-run by default; --apply inserts all five atomically.
 require('dotenv').config({ quiet: true });
 const mysql = require('mysql2/promise');
-const bcrypt = require('bcryptjs');
+const { matchesPassword } = require('../src/services/passwords');
 const { prepareFacultyRegistration } = require('../src/services/facultyRegistration');
 const { prepareExperience } = require('../src/services/facultyExperience');
 
@@ -45,7 +45,7 @@ async function main() {
       console.log(JSON.stringify(accounts.map(({ id, email }) => ({ id, email })), null, 2));
       return;
     }
-    const hashes = await Promise.all(accounts.map(({ id }) => bcrypt.hash(id, 10)));
+    const hashes = accounts.map(({ id }) => id);
     await db.beginTransaction(); inTransaction = true;
     for (let index = 0; index < accounts.length; index++) {
       const { id, email, profile } = accounts[index];
@@ -64,7 +64,7 @@ async function main() {
         = CONVERT(fp.faculty_id USING utf8mb4) COLLATE utf8mb4_unicode_ci WHERE u.username IN (?)`, [ids]);
     if (saved.length !== 5) throw Error('Profile verification failed.');
     for (const row of saved) {
-      if (row.is_first_login || !await bcrypt.compare(row.username, row.password_hash) || !await bcrypt.compare(row.username, row.faculty_hash)) {
+      if (row.is_first_login || !await matchesPassword(row.username, row.password_hash) || !await matchesPassword(row.username, row.faculty_hash)) {
         throw Error('Credential verification failed.');
       }
     }

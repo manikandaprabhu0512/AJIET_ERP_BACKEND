@@ -89,6 +89,7 @@ for (const action of [
       if (!error.status)
         console.error("CIS operation failed:", error.code || error.name);
       return res.status(error.status || 500).json({
+        code: error.connectionCode,
         message: error.status
           ? error.message
           : "Unable to complete the CIS request. Please try again.",

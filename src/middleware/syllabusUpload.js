@@ -1,7 +1,7 @@
 const multer = require('multer');
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { files: 1, fileSize: 5 * 1024 * 1024, fields: 2, fieldSize: 30 },
+  limits: { files: 1, fileSize: 5 * 1024 * 1024, fields: 3, fieldSize: 30 },
   fileFilter(req, file, next) {
     if (!/\.(pdf|txt)$/i.test(file.originalname)) return next(new Error('Invalid syllabus file type'));
     next(null, true);

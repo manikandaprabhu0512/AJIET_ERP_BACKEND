@@ -1,6 +1,6 @@
 const local = require("./localFiles");
 const { createHash } = require("node:crypto");
-const { extractCisFile, VERSION } = require("./cisExtraction");
+const { extractCisFile, extractCis, VERSION } = require("./cisExtraction");
 const { buildCisDocx, validateDocx } = require("./cisDocx");
 const validId = (id) => {
   if (!Number.isSafeInteger(Number(id)) || Number(id) < 1)
@@ -11,7 +11,7 @@ const parse = (v) => (typeof v === "string" ? JSON.parse(v) : v);
 function createCisWorkflow(
   db,
   storage,
-  { extractFile = extractCisFile, env = process.env } = {},
+  { extractFile = extractCisFile, extractText = extractCis, env = process.env } = {},
 ) {
   const allowsMismatchedSyllabus = () => env.NODE_ENV === "development";
   const mismatched = (content, subject) =>
@@ -108,7 +108,7 @@ function createCisWorkflow(
   return {
     ensure,
     subject,
-    async saveSource(faculty, id, file, { deferExtraction = false } = {}) {
+    async saveSource(faculty, id, file, { deferExtraction = false, syllabusText } = {}) {
       await ensure();
       await subject(faculty, id);
       const sourceHash = createHash("sha256").update(file.buffer).digest("hex");
@@ -126,6 +126,9 @@ function createCisWorkflow(
           outcomes: cached.outcomes.length,
           experiments: cached.experiments.length,
         };
+      const submission = await latest(id);
+      if (submission && ['Submitted', 'Approved'].includes(submission.status) && cached?.sourceHash !== sourceHash)
+        throw fail('The CIS is approved or awaiting review. Its syllabus cannot be replaced.', 409);
       const data = deferExtraction
         ? {
             sourceHash,
@@ -133,6 +136,7 @@ function createCisWorkflow(
             outcomes: [],
             experiments: [],
             extractionVersion: "pending",
+            ...(syllabusText !== undefined ? { syllabusText, formatVersion: 1, boldTexts: [] } : {}),
           }
         : await extract(file);
       const asset = await upload(file, "syllabi/" + id);
@@ -156,6 +160,19 @@ function createCisWorkflow(
         outcomes: data.outcomes.length,
         experiments: data.experiments.length,
       };
+    },
+    async generateFromText(faculty, id) {
+      await ensure();
+      await subject(faculty, id);
+      const [[source]] = await db.query("SELECT content_json,asset_json,original_name FROM cis_sources WHERE allocation_id=?", [id]);
+      if (!source) throw fail("Generate the lesson plan with a syllabus first.", 409);
+      const saved = parse(source.content_json);
+      if (saved.extractionVersion === VERSION) return saved;
+      if (typeof saved.syllabusText !== 'string') throw fail("Generate a lesson plan again to prepare CIS from the shared syllabus.", 409);
+      const data = { ...await extractText(saved.syllabusText), syllabusText: saved.syllabusText, sourceHash: saved.sourceHash, formatVersion: 1, boldTexts: [] };
+      const [updated] = await db.query("UPDATE cis_sources SET content_json=? WHERE allocation_id=? AND asset_json=?", [JSON.stringify(data), id, typeof source.asset_json === 'string' ? source.asset_json : JSON.stringify(source.asset_json)]);
+      if (!updated.affectedRows) throw fail("The syllabus changed during generation. Please retry.", 409);
+      return data;
     },
     async state(faculty, id) {
       await ensure();
@@ -193,10 +210,9 @@ function createCisWorkflow(
       if (!source) throw fail("Attach the subject syllabus first.", 409);
       let data = parse(source.content_json);
       if (data.extractionVersion !== VERSION) {
-        data = await extract({
-          originalname: source.original_name,
-          buffer: await readSource(source),
-        });
+        data = typeof data.syllabusText === 'string'
+          ? { ...await extractText(data.syllabusText), syllabusText: data.syllabusText, sourceHash: data.sourceHash, formatVersion: 1, boldTexts: [] }
+          : await extract({ originalname: source.original_name, buffer: await readSource(source) });
         const [updated] = await db.query(
           "UPDATE cis_sources SET content_json=? WHERE allocation_id=? AND asset_json=?",
           [

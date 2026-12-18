@@ -21,6 +21,9 @@ function formatPublication(row) {
     citations: Number(row.citations) || 0,
     isStarredCitation: Boolean(row.is_starred_citation),
     year: row.year ? Number(row.year) : (row.created_at ? new Date(row.created_at).getFullYear() : 2025),
+    publicationDate: row.publication_date instanceof Date
+      ? `${row.publication_date.getFullYear()}-${String(row.publication_date.getMonth() + 1).padStart(2, '0')}-${String(row.publication_date.getDate()).padStart(2, '0')}`
+      : (row.publication_date || ''),
     documentName: row.document_name || '',
     hasDocument: Boolean(row.document_data),
     createdAt: row.created_at
@@ -214,6 +217,20 @@ async function normalizeAchievementDocumentData(rawValue, req) {
 
 const ensuredDocumentColumns = new Set();
 const ensuredDocumentDataTables = new Set();
+let publicationDateColumnEnsured = false;
+
+async function ensurePublicationDateColumn() {
+  if (publicationDateColumnEnsured) return;
+  const [cols] = await db.query("SHOW COLUMNS FROM faculty_publications LIKE 'publication_date'");
+  if (cols.length === 0) {
+    try {
+      await db.query('ALTER TABLE faculty_publications ADD COLUMN publication_date DATE NULL AFTER year');
+    } catch (error) {
+      if (error.code !== 'ER_DUP_FIELDNAME') throw error;
+    }
+  }
+  publicationDateColumnEnsured = true;
+}
 let universityResponsibilityTableEnsured = false;
 
 async function ensureUniversityResponsibilityTable() {
@@ -289,6 +306,7 @@ exports.getFacultyAchievements = async (req, res) => {
     }
 
     await ensureAchievementDocumentColumn('faculty_publications', 'year');
+    await ensurePublicationDateColumn();
     await ensureAchievementDocumentDataColumn('faculty_patents', 'certificate_name');
     await ensureAchievementDocumentDataColumn('faculty_funding', 'document_name');
     await ensureAchievementDocumentColumn('faculty_research', 'status');
@@ -363,15 +381,24 @@ exports.addPublication = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Title of paper, Journal/Conference name, and Author are required.' });
     }
 
-    await ensureAchievementDocumentColumn('faculty_publications', 'year');
+    const publicationDate = String(data.publicationDate || '').trim();
+    const parsedDate = /^\d{4}-\d{2}-\d{2}$/.test(publicationDate)
+      ? new Date(`${publicationDate}T00:00:00.000Z`)
+      : null;
+    if (!parsedDate || Number.isNaN(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== publicationDate) {
+      return res.status(400).json({ success: false, message: 'Enter a valid publication date.' });
+    }
 
-    const yearVal = data.year ? parseInt(data.year, 10) : new Date().getFullYear();
+    await ensureAchievementDocumentColumn('faculty_publications', 'year');
+    await ensurePublicationDateColumn();
+
+    const yearVal = parsedDate.getUTCFullYear();
     const documentData = await normalizeAchievementDocumentData(data.documentData, req);
 
     const [result] = await db.query(`
       INSERT INTO faculty_publications 
-      (faculty_id, academic_year, author, co_author, title_of_paper, journal_conference_name, national_or_international, publication_type, issn_isbn, doi_link, indexing, q_factor, citations, year, document_name, document_data)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (faculty_id, academic_year, author, co_author, title_of_paper, journal_conference_name, national_or_international, publication_type, issn_isbn, doi_link, indexing, q_factor, citations, year, publication_date, document_name, document_data)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `, [
       facultyId,
       data.academicYear || '2026-27',
@@ -387,6 +414,7 @@ exports.addPublication = async (req, res) => {
       data.qFactor || 'Q1',
       data.citations ? parseInt(data.citations, 10) : 0,
       yearVal,
+      publicationDate,
       (data.documentName || '').trim(),
       documentData || null
     ]);

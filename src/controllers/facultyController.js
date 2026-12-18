@@ -1,4 +1,3 @@
-const bcrypt = require('bcryptjs');
 const db = require('../config/db');
 const { prepareExperience, calculateExperience } = require('../services/facultyExperience');
 const { prepareFacultyRegistration, visibleFacultyProfile } = require('../services/facultyRegistration');
@@ -128,7 +127,12 @@ exports.registerFaculty = async (req, res) => {
     const departmentCode = departmentRows.length
       ? String(departmentRows[0].dept_code).trim().toUpperCase()
       : configuredDepartmentCode;
-    const departmentPrefix = departmentCode.slice(0, 2);
+    // Login prefixes are separate from database department codes.
+    const departmentPrefix = new Map([
+      ['CSE', 'CS'], ['CSEAIML', 'AI'], ['CSEIOT', 'IC'], ['AIDS', 'AD'],
+      ['ISE', 'IS'], ['EC', 'EC'], ['EVLSI', 'VL'], ['CE', 'CV'],
+      ['ME', 'ME'], ['MBA', 'MB'], ['MCA', 'MC'], ['BH', 'BH'],
+    ]).get(configuredDepartmentCode) || departmentCode.slice(0, 2);
     if (facultyId.slice(0, 2) !== departmentPrefix) {
       return res.status(400).json({
         message: `Faculty ID must start with ${departmentPrefix} for the selected department (e.g. ${departmentPrefix}0001).`,
@@ -175,7 +179,7 @@ exports.registerFaculty = async (req, res) => {
       });
     }
 
-    const passwordHash = await bcrypt.hash(password, 10);
+    const passwordHash = password;
     const [photoPublicId, signaturePublicId] = await uploadRegistrationImages(req.files, 'faculty', uploadedIds);
     connection = await db.getConnection();
     await connection.beginTransaction();

@@ -7,6 +7,7 @@ const departmentScope = require('../services/departmentScope');
 
 function loadController() {
   const state = {
+    passwords: { student: 'StudentPass123', faculty: 'FacultyPass123', hod: 'HodPass123' },
     students: [
       {
         id: 1,
@@ -60,6 +61,14 @@ function loadController() {
   };
 
   const query = async (sql, params = []) => {
+    if (sql.startsWith('SELECT password_hash FROM users')) {
+      const role = params[1];
+      if (params[0] === 'MISSING') return [[]];
+      return [role === 'hod' ? [] : [{ password_hash: state.passwords[role] }]];
+    }
+    if (sql.startsWith('SELECT password_hash FROM faculty')) {
+      return [[{ password_hash: state.passwords[params[1] ? 'hod' : 'faculty'] }]];
+    }
     if (sql.includes('SHOW COLUMNS FROM')) return [[{ Field: 'is_blocked' }]];
     if (sql.includes('SELECT dept_code, dept_name FROM departments')) {
       return [[
@@ -209,4 +218,41 @@ test('updateStudent, toggleRestrict, and deleteAccount modify records cleanly', 
   );
   assert.equal(delRes.out.statusCode, 200);
   assert.equal(state.hods.length, 0);
+});
+
+
+test('only superadmin can reveal one password for each supported role', async () => {
+  const { ctrl } = loadController();
+  for (const role of ['student', 'faculty', 'hod', 'admin', undefined]) {
+    const res = makeRes();
+    await ctrl.getPassword({ user: { role }, params: { role: 'student', id: '4JK25EC019' } }, res);
+    assert.equal(res.out.statusCode, 403);
+    assert.equal(res.out.body.password, undefined);
+  }
+  for (const [role, id, password] of [
+    ['student', '4JK25EC019', 'StudentPass123'],
+    ['faculty', 'EC0001', 'FacultyPass123'],
+    ['hod', 'HODEC', 'HodPass123'],
+  ]) {
+    const res = makeRes();
+    await ctrl.getPassword({ user: { role: 'superadmin' }, params: { role, id } }, res);
+    assert.equal(res.out.statusCode, 200);
+    assert.equal(res.out.body.password, password);
+    assert.equal(res.out.headers['Cache-Control'], 'no-store');
+  }
+});
+
+test('password reveal does not return legacy hashes or other account roles', async () => {
+  const { ctrl, state } = loadController();
+  state.passwords.student = await require('bcryptjs').hash('old', 4);
+  let res = makeRes();
+  await ctrl.getPassword({ user: { role: 'superadmin' }, params: { role: 'student', id: '4JK25EC019' } }, res);
+  assert.equal(res.out.statusCode, 409);
+  assert.equal(res.out.body.password, undefined);
+  res = makeRes();
+  await ctrl.getPassword({ user: { role: 'superadmin' }, params: { role: 'superadmin', id: 'ADMIN' } }, res);
+  assert.equal(res.out.statusCode, 400);
+  res = makeRes();
+  await ctrl.getPassword({ user: { role: 'superadmin' }, params: { role: 'student', id: 'MISSING' } }, res);
+  assert.equal(res.out.statusCode, 404);
 });

@@ -1,5 +1,6 @@
 const db = require('../config/db');
 const { ensureAccountBlockColumns } = require('../services/accountBlockSchema');
+const { isLegacyHash } = require('../services/passwords');
 const {
   facultyDepartmentAliases,
   getStudentBranchValues,
@@ -63,6 +64,37 @@ async function getSafeDepartments() {
   );
   return rows;
 }
+
+exports.getPassword = async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  if (req.user?.role !== 'superadmin')
+    return res.status(403).json({ message: 'Super Admin privileges required.' });
+  const { role, id } = req.params;
+  if (!['student', 'faculty', 'hod'].includes(role) || !String(id || '').trim())
+    return res.status(400).json({ message: 'Select a student, faculty or HOD account.' });
+  try {
+    const identifier = id.trim().toUpperCase();
+    // Match the same users-first credential source used by login.
+    const [users] = await db.query(
+      'SELECT password_hash FROM users WHERE UPPER(username) = ? AND role = ? LIMIT 1',
+      [identifier, role],
+    );
+    let account = users[0];
+    if (!account && role !== 'student') {
+      const [faculty] = await db.query(
+        'SELECT password_hash FROM faculty WHERE UPPER(faculty_id) = ? AND is_hod = ? LIMIT 1',
+        [identifier, role === 'hod'],
+      );
+      account = faculty[0];
+    }
+    if (!account) return res.status(404).json({ message: 'Account not found.' });
+    if (isLegacyHash(account.password_hash))
+      return res.status(409).json({ message: 'This account still has a legacy hashed password. Its password will be viewable after a password change.' });
+    return res.json({ password: account.password_hash });
+  } catch {
+    return res.status(500).json({ message: 'Unable to load the password.' });
+  }
+};
 
 exports.getDirectory = async (req, res) => {
   try {

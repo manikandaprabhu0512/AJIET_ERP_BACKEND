@@ -1,6 +1,5 @@
 const fs = require('fs');
 const path = require('path');
-const bcrypt = require('bcryptjs');
 const pool = require('./src/config/db');
 
 async function seedAcademic() {
@@ -88,7 +87,7 @@ async function seedAcademic() {
     ];
 
     for (const f of faculties) {
-      const passwordHash = await bcrypt.hash(f.id, 10); // default password is their ID
+      const passwordHash = f.id; // default password is their ID
       await connection.query(
         `INSERT INTO faculty (faculty_id, name, dept_code, designation, email, password_hash, is_hod, is_first_login)
          VALUES (?, ?, ?, ?, ?, ?, ?, TRUE)

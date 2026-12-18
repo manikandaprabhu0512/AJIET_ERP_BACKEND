@@ -7,16 +7,16 @@ const nodemailer = require('nodemailer');
 const template = require('./otpEmailTemplate');
 const { otpEmailTemplate } = template;
 
-const details = { username: 'HODDUMMY', recipientEmail: 'recipient@example.com', loginUrl: 'https://erp.example.com/login', logoUrl: 'https://cdn.example.com/ajiet-logo.png' };
+const details = { username: 'HODAB', recipientEmail: 'recipient@example.com', loginUrl: 'https://erp.example.com/login', logoUrl: 'https://cdn.example.com/ajiet-logo.png' };
 
 test('minimal email includes personalized greeting, OTP, logo/address footer and login link in HTML and text', () => {
   const email = otpEmailTemplate('012345', details);
   for (const content of [email.html, email.text]) {
-    assert.match(content.replace(/<[^>]*>/g, ''), /Hi, HODDUMMY,/);
+    assert.match(content.replace(/<[^>]*>/g, ''), /Hi, HODAB,/);
     assert.match(content, /012345/);
     assert.match(content, /5 minutes/);
     assert.match(content, /recipient@example.com/);
-    assert.match(content, /intended for HODDUMMY/);
+    assert.match(content, /intended for HODAB/);
     assert.match(content, /https:\/\/erp\.example\.com\/login/);
     assert.match(content, /Kottara Chowki/);
   }
@@ -51,7 +51,7 @@ test('sender stays clean and mailer supplies actual recipient, username, applica
     const mailer = loadMailer({ sendMail: async options => { sent = options; }, close() {} }, from, display);
     await mailer.sendFirstLoginOtp(details.recipientEmail, '012345', { username: details.username });
     assert.equal(sent.from.name, 'AJIET ERP System'); assert.equal(sent.from.address, 'sender@gmail.com');
-    assert.ok(sent.html.replace(/<[^>]*>/g, '').includes('Hi, HODDUMMY,'));
+    assert.ok(sent.html.replace(/<[^>]*>/g, '').includes('Hi, HODAB,'));
     assert.ok(sent.html.includes('https://erp.example.com/login'));
     assert.equal(sent.attachments, undefined);
     assert.ok(sent.html.includes(details.logoUrl));

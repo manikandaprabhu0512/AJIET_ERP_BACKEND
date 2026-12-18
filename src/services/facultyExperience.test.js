@@ -56,6 +56,7 @@ test('leaves legacy profiles unchanged without a confirmed baseline date', () =>
 });
 
 test('sums fractional and blank categories and ignores a supplied total', () => {
-  const result = calculateExperience({ teachingExpProf: '2.25', industryExpYears: '1.5', researchExpYears: '', totalProfessionalExperience: 99 }, now);
+  const result = calculateExperience({ teachingExpProf: '2.25', industryExpYears: '1.5', researchExpYears: '4', totalProfessionalExperience: 99 }, now);
+  assert.equal(result.researchExpYears, '4');
   assert.equal(result.totalProfessionalExperience, 3.75);
 });

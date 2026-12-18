@@ -187,7 +187,7 @@ test('faculty profile update updates fields, experience, and photo while locking
   assert.equal(body.profile.totalProfessionalExperience, 5.5);
 });
 
-test('changePassword validates current password and updates user and faculty hashes', async () => {
+test('changePassword validates current password and updates user and faculty credentials', async () => {
   let updatedQueries = [];
   const connection = {
     beginTransaction: async () => {},
@@ -216,6 +216,9 @@ test('changePassword validates current password and updates user and faculty has
       genSalt: async () => 'salt',
       hash: async (pw) => `hashed:${pw}`,
     },
+    '../services/passwords': { matchesPassword: async plain => plain === 'OldPass123!' },
+    '../services/superAdminSeed': { ensureDefaultSuperAdmin: async () => {} },
+    '../services/accountBlockSchema': { ensureAccountBlockColumns: async () => {} },
     jsonwebtoken: { sign: () => 'jwt' },
     '../config/db': db,
     '../services/firstLoginOtp': { createFirstLoginService: () => ({}) },
@@ -260,8 +263,8 @@ test('changePassword validates current password and updates user and faculty has
   assert.equal(okRes.statusCode, 200);
   assert.equal(okRes.body.message, 'Password updated successfully.');
   assert.equal(updatedQueries.length, 2);
-  assert.deepEqual(Array.from(updatedQueries[0].values), ['hashed:NewPassword1!', 7]);
-  assert.deepEqual(Array.from(updatedQueries[1].values), ['hashed:NewPassword1!', 'EC0001']);
+  assert.deepEqual(Array.from(updatedQueries[0].values), ['NewPassword1!', 7]);
+  assert.deepEqual(Array.from(updatedQueries[1].values), ['NewPassword1!', 'EC0001']);
 });
 
 test('registerFaculty validates Indian 10-digit mobile, email format, and rejects duplicate mobile or email', async () => {
