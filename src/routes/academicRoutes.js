@@ -84,7 +84,7 @@ router.delete('/faculty-subject-resources/:id', verifyToken, facultySubjectResou
 
 // Faculty Achievements & Professional Portfolio (All 7 dynamic pill tabs)
 router.get('/faculty-achievements', facultyAchievementsController.getFacultyAchievements);
-router.get('/faculty-achievements/:section/:id/document', facultyAchievementsController.getAchievementDocument);
+router.get('/faculty-achievements/:section/:id/document', verifyToken, facultyAchievementsController.getAchievementDocument);
 router.get('/faculty-achievements/:faculty_id', facultyAchievementsController.getFacultyAchievements);
 
 // 1. Publications

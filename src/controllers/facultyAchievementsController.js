@@ -1,6 +1,15 @@
 const localFiles = require('../services/localFiles');
 const db = require('../config/db');
 
+function buildDocumentUrl(documentData) {
+  if (!documentData || !String(documentData).startsWith('local/')) return null;
+  try {
+    return localFiles.url(documentData, false, '30d');
+  } catch {
+    return null;
+  }
+}
+
 // Helper to format publication row to frontend camelCase
 function formatPublication(row) {
   return {
@@ -23,6 +32,7 @@ function formatPublication(row) {
     year: row.year ? Number(row.year) : (row.created_at ? new Date(row.created_at).getFullYear() : 2025),
     documentName: row.document_name || '',
     hasDocument: Boolean(row.document_data),
+    documentUrl: buildDocumentUrl(row.document_data),
     createdAt: row.created_at
   };
 }
@@ -44,6 +54,7 @@ function formatPatent(row) {
     patentType: row.patent_type || 'Utility',
     certificateName: row.certificate_name || '',
     hasDocument: Boolean(row.document_data),
+    documentUrl: buildDocumentUrl(row.document_data),
     createdAt: row.created_at
   };
 }
@@ -64,6 +75,7 @@ function formatFunding(row) {
     status: row.status || 'Submitted',
     documentName: row.document_name || '',
     hasDocument: Boolean(row.document_data),
+    documentUrl: buildDocumentUrl(row.document_data),
     createdAt: row.created_at
   };
 }
@@ -86,6 +98,7 @@ function formatResearch(row) {
     status: row.status || 'Course Work Completion',
     documentName: row.document_name || '',
     hasDocument: Boolean(row.document_data),
+    documentUrl: buildDocumentUrl(row.document_data),
     createdAt: row.created_at
   };
 }
@@ -106,6 +119,7 @@ function formatAward(row) {
     recognitionLevel: row.recognition_level || 'National',
     certificateName: row.certificate_name || '',
     hasDocument: Boolean(row.document_data),
+    documentUrl: buildDocumentUrl(row.document_data),
     createdAt: row.created_at
   };
 }
@@ -175,6 +189,7 @@ function formatUniversityResponsibility(row) {
     toDate: row.to_date || '',
     documentName: row.document_name || '',
     hasDocument: Boolean(row.document_data),
+    documentUrl: buildDocumentUrl(row.document_data),
     createdAt: row.created_at
   };
 }
@@ -884,6 +899,12 @@ exports.getAchievementDocument = async (req, res) => {
     }
 
     const row = rows[0];
+    if (
+      req.user?.role &&
+      !['faculty', 'hod', 'admin'].includes(String(req.user.role).toLowerCase())
+    ) {
+      return res.status(403).json({ success: false, message: 'Access denied for this achievement document.' });
+    }
     if (
       req.user?.role === 'faculty' &&
       String(row.faculty_id || '').trim().toUpperCase() !== String(req.user.username || '').trim().toUpperCase()
