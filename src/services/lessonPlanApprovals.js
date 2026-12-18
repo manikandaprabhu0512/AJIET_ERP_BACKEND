@@ -138,18 +138,18 @@ function createLessonPlanApprovals(db, storage) {
       const dept = await department(hodId);
       const revision = Number(input.revision);
       const remarks = typeof input.remarks === 'string' ? input.remarks.trim() : '';
-      if (!Number.isSafeInteger(Number(id)) || Number(id) < 1 || !Number.isInteger(revision) || revision < 1 || !['Approved', 'Rejected'].includes(input.decision) || !remarks || remarks.length > 2000) throw fail('Choose approve or reject and enter remarks (up to 2,000 characters).');
+      if (!Number.isSafeInteger(Number(id)) || Number(id) < 1 || !Number.isInteger(revision) || revision < 1 || !['Approved', 'Rejected', 'Revoked'].includes(input.decision) || !remarks || remarks.length > 2000) throw fail('Choose approve, reject or revoke and enter remarks (up to 2,000 characters).');
       await ensure();
       const connection = await db.getConnection();
       try {
         await connection.beginTransaction();
         const [[row]] = await connection.query('SELECT * FROM lesson_plan_approvals WHERE id = ? AND dept_code = ? FOR UPDATE', [id, dept]);
         if (!row) throw fail('This lesson plan is outside your department or no longer available.', 403);
-        if (!['Submitted', 'Pending'].includes(row.status) || row.revision !== revision) throw fail('This submission has changed or was already reviewed. Refresh before reviewing.', 409);
+        if (!(input.decision === 'Revoked' ? row.status === 'Approved' : ['Submitted', 'Pending'].includes(row.status)) || row.revision !== revision) throw fail('This submission has changed or was already reviewed. Refresh before reviewing.', 409);
         await connection.query('UPDATE lesson_plan_approvals SET status = ?, remarks = ?, reviewed_by = ?, reviewed_at = UTC_TIMESTAMP() WHERE id = ?', [input.decision, remarks, hodId, row.id]);
         const plan = parsed(row.plan_json);
         const context = { subjectCode: row.subject_code, subjectName: plan.subjectName, academicYear: row.academic_year, semester: row.semester, section: row.section, sessionType: row.session_type, revision: row.revision };
-        await connection.query('INSERT INTO lesson_plan_notifications (faculty_id, approval_id, revision, decision, context_json, remarks) VALUES (?, ?, ?, ?, ?, ?)', [row.faculty_id, row.id, row.revision, input.decision, JSON.stringify(context), remarks]);
+        await connection.query('INSERT INTO lesson_plan_notifications (faculty_id, approval_id, revision, decision, context_json, remarks) VALUES (?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE decision=VALUES(decision), context_json=VALUES(context_json), remarks=VALUES(remarks), read_at=NULL, created_at=CURRENT_TIMESTAMP', [row.faculty_id, row.id, row.revision, input.decision, JSON.stringify(context), remarks]);
         await connection.commit();
         return { ...present(row), hodStatus: input.decision, hodRemarks: remarks, reviewedBy: hodId };
       } catch (error) { await connection.rollback(); throw error; } finally { connection.release(); }

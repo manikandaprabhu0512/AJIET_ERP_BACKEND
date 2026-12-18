@@ -8,7 +8,7 @@ const jwt = require('jsonwebtoken');
 function response() {
   return { code: 200, body: null, status(code) { this.code = code; return this; }, json(body) { this.body = body; return this; }, set() {} };
 }
-function controller({ role = 'student', first = true, fallback = false, smtpFailure = false, profileCompleted = true } = {}) {
+function controller({ role = 'student', first = true, fallback = false, smtpFailure = false } = {}) {
   const user = { id: 10, username: 'EC0001', role, email: 'registered@example.com', password_hash: 'hash', is_first_login: first };
   const faculty = { faculty_id: 'EC0001', name: 'Test Faculty', email: user.email, password_hash: 'hash', is_first_login: first, is_hod: role === 'hod' };
   let writes = 0, starts = 0;
@@ -23,10 +23,12 @@ function controller({ role = 'student', first = true, fallback = false, smtpFail
   } };
   const exports = {};
   const dependencies = {
-    bcryptjs: { compare: async password => password === 'correct', genSalt: async () => 'salt', hash: async () => 'new-hash' },
+    '../services/passwords': { matchesPassword: async password => password === 'correct' },
     jsonwebtoken: jwt, '../config/db': db,
     '../services/registrationImages': {},
-    '../services/hodProfiles': { createHodProfileService: () => ({ prepareLogin: async user => profileCompleted ? { user } : { requiresProfileCompletion: true, profileToken: 'setup-token', profile: { username: user.username } } }) }, '../services/otpMailer': { sendFirstLoginOtp() {} },
+    '../services/superAdminSeed': { ensureDefaultSuperAdmin: async () => {} },
+    '../services/accountBlockSchema': { ensureAccountBlockColumns: async () => {} },
+    '../services/hodProfiles': { createHodProfileService: () => ({ prepareLogin: async user => ({ user }) }) }, '../services/otpMailer': { sendFirstLoginOtp() {} },
     '../services/firstLoginOtp': { createFirstLoginService: () => ({
       start: async () => { starts++; if (smtpFailure) throw Object.assign(new Error('Email delivery failed'), { status: 503 }); return { challengeToken: 'opaque', requiresFirstTimeFlow: true }; },
       complete: async () => ({ ...user, isFirstLogin: false }),
@@ -58,7 +60,7 @@ test('invalid credentials and SMTP errors cannot become successful logins', asyn
   assert.equal(res.code, 503); assert.equal(res.body.token, undefined);
 });
 
-test('returning users including HOD receive JWTs after profile completion', async () => {
+test('returning users including HOD receive JWTs', async () => {
   for (const options of [{ first: false }, { role: 'faculty', first: false }, { role: 'hod', fallback: true, first: false }]) {
     const c = controller(options), res = response();
     await c.exports.login({ body: { username: 'EC0001', password: 'correct' } }, res);
@@ -86,7 +88,9 @@ test('protected routes reject pre-verification JWTs, including registration toke
     const module = { exports: {} };
     vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../middleware/auth.js'), 'utf8'), {
       module, process: { env: { JWT_SECRET: 'test-secret' } },
-      require: name => name === 'jsonwebtoken' ? jwt : { query: async () => [[{ is_first_login: first }]] },
+      require: name => name === 'jsonwebtoken' ? jwt : name === '../services/accountBlockSchema'
+        ? { ensureAccountBlockColumns: async () => {} }
+        : { query: async () => [[{ is_first_login: first }]] },
     });
     let next = false; const res = response();
     const token = jwt.sign({ id: 10, username: 'EC0001', role: 'faculty' }, 'test-secret');
@@ -95,27 +99,66 @@ test('protected routes reject pre-verification JWTs, including registration toke
   }
 });
 
-test('HOD password completion and subsequent login return profile setup instead of a JWT until the profile is saved', async () => {
-  const c = controller({ role: 'hod', fallback: true, first: false, profileCompleted: false });
+test('HOD password completion and subsequent login issue a JWT without profile setup', async () => {
+  const c = controller({ role: 'hod', fallback: true, first: false });
   let res = response();
   await c.exports.completeFirstLogin({ body: {} }, res);
-  assert.equal(res.body.requiresProfileCompletion, true);
-  assert.equal(res.body.token, undefined);
+  assert.ok(res.body.token);
+  assert.equal(res.body.requiresProfileCompletion, undefined);
   res = response();
   await c.exports.login({ body: { username: 'EC0001', password: 'correct' } }, res);
-  assert.equal(res.body.requiresProfileCompletion, true);
-  assert.equal(res.body.token, undefined);
+  assert.ok(res.body.token);
+  assert.equal(res.body.requiresProfileCompletion, undefined);
 });
 
-test('old HOD JWTs are denied until profile completion and when inactive', async () => {
+test('HOD JWTs require verification and an active account, not profile completion', async () => {
   for (const [first, active, completed] of [[true, true, true], [false, true, false], [false, false, true], [false, true, true]]) {
     const module = { exports: {} };
     vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../middleware/auth.js'), 'utf8'), {
       module, process: { env: { JWT_SECRET: 'test-secret' } },
-      require: name => name === 'jsonwebtoken' ? jwt : { query: async () => [[{ is_first_login: first, is_active: active, completed_at: completed ? '2026-12-08' : null }]] },
+      require: name => name === 'jsonwebtoken' ? jwt : name === '../services/accountBlockSchema'
+        ? { ensureAccountBlockColumns: async () => {} }
+        : { query: async () => [[{ is_first_login: first, is_active: active, completed_at: completed ? '2026-12-08' : null }]] },
     });
     let next = false; const res = response();
-    await module.exports({ headers: { authorization: `Bearer ${jwt.sign({ username: 'HODDUMMY', role: 'hod' }, 'test-secret')}` } }, res, () => { next = true; });
-    assert.equal(next, !first && active && completed);
+    await module.exports({ headers: { authorization: `Bearer ${jwt.sign({ username: 'HODAB', role: 'hod' }, 'test-secret')}` } }, res, () => { next = true; });
+    assert.equal(next, !first && active);
+  }
+});
+
+test('settings password changes store the exact new text and synchronize faculty and HOD', async () => {
+  const legacy = await require('bcryptjs').hash('OldPassword123', 4);
+  for (const role of ['student', 'faculty', 'hod']) {
+    for (const stored of ['OldPassword123', legacy]) {
+      const writes = [];
+      const exports = {};
+      const connection = {
+        beginTransaction: async () => {}, commit: async () => {},
+        rollback: async () => {}, release() {},
+        query: async (sql, params) => { writes.push({ sql, params }); return [{ affectedRows: 1 }]; },
+      };
+      const db = {
+        query: async () => [[{ id: 10, password_hash: stored, role }]],
+        getConnection: async () => connection,
+      };
+      vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'authController.js'), 'utf8'), {
+        exports, console, process,
+        require: name => {
+          if (name === '../config/db') return db;
+          if (name === '../services/firstLoginOtp') return { createFirstLoginService: () => ({}) };
+          if (name === '../services/hodProfiles') return { createHodProfileService: () => ({}) };
+          if (name === '../services/otpMailer') return {};
+          return require(name);
+        },
+      });
+      const res = response();
+      await exports.changePassword({
+        user: { id: 10, username: 'EC0001', role },
+        body: { currentPassword: 'OldPassword123', newPassword: ' ExactNewPassword123 ', confirmPassword: ' ExactNewPassword123 ' },
+      }, res);
+      assert.equal(res.code, 200);
+      assert.equal(writes.length, role === 'student' ? 1 : 2);
+      assert.ok(writes.every(write => write.params[0] === ' ExactNewPassword123 '));
+    }
   }
 });

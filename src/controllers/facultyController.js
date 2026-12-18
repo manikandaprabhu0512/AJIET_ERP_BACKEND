@@ -1,4 +1,3 @@
-const bcrypt = require('bcryptjs');
 const db = require('../config/db');
 const { prepareExperience, calculateExperience } = require('../services/facultyExperience');
 const { prepareFacultyRegistration, visibleFacultyProfile } = require('../services/facultyRegistration');
@@ -128,7 +127,12 @@ exports.registerFaculty = async (req, res) => {
     const departmentCode = departmentRows.length
       ? String(departmentRows[0].dept_code).trim().toUpperCase()
       : configuredDepartmentCode;
-    const departmentPrefix = departmentCode.slice(0, 2);
+    // Login prefixes are separate from database department codes.
+    const departmentPrefix = new Map([
+      ['CSE', 'CS'], ['CSEAIML', 'AI'], ['CSEIOT', 'IC'], ['AIDS', 'AD'],
+      ['ISE', 'IS'], ['EC', 'EC'], ['EVLSI', 'VL'], ['CE', 'CV'],
+      ['ME', 'ME'], ['MBA', 'MB'], ['MCA', 'MC'], ['BH', 'BH'],
+    ]).get(configuredDepartmentCode) || departmentCode.slice(0, 2);
     if (facultyId.slice(0, 2) !== departmentPrefix) {
       return res.status(400).json({
         message: `Faculty ID must start with ${departmentPrefix} for the selected department (e.g. ${departmentPrefix}0001).`,
@@ -175,7 +179,7 @@ exports.registerFaculty = async (req, res) => {
       });
     }
 
-    const passwordHash = await bcrypt.hash(password, 10);
+    const passwordHash = password;
     const [photoPublicId, signaturePublicId] = await uploadRegistrationImages(req.files, 'faculty', uploadedIds);
     connection = await db.getConnection();
     await connection.beginTransaction();
@@ -267,7 +271,7 @@ exports.getFacultyProfile = async (req, res) => {
     }
 
     const [rows] = await db.query(
-      'SELECT registration_data, profile_photo_public_id FROM faculty_profiles WHERE user_id = ? LIMIT 1',
+      'SELECT registration_data, profile_photo_public_id, signature_public_id FROM faculty_profiles WHERE user_id = ? LIMIT 1',
       [req.user.id]
     );
     if (rows.length === 0) {
@@ -277,8 +281,15 @@ exports.getFacultyProfile = async (req, res) => {
     const profile = typeof rows[0].registration_data === 'string'
       ? JSON.parse(rows[0].registration_data)
       : rows[0].registration_data;
+    const { getProfilePhotoUrl } = require('../services/registrationImages');
     res.set('Cache-Control', 'private, no-store');
-    return res.json({ profile: { ...visibleFacultyProfile(calculateExperience(profile)), profilePhotoUrl: require('../services/registrationImages').getProfilePhotoUrl(rows[0].profile_photo_public_id) } });
+    return res.json({
+      profile: {
+        ...visibleFacultyProfile(calculateExperience(profile)),
+        profilePhotoUrl: getProfilePhotoUrl(rows[0].profile_photo_public_id),
+        signatureUrl: getProfilePhotoUrl(rows[0].signature_public_id),
+      },
+    });
   } catch (error) {
     console.error('Faculty profile fetch error:', error);
     return res.status(500).json({ message: 'Unable to fetch faculty profile.' });
@@ -407,11 +418,17 @@ exports.updateFacultyProfile = async (req, res) => {
       const [photoId] = await uploadRegistrationImages(req.files, 'faculty', uploadedIds, { photoOnly: true });
       if (existingRow.profile_photo_public_id) replacedPublicIds.push(existingRow.profile_photo_public_id);
       nextPhotoPublicId = photoId;
+      if (req.files.profilePhoto[0].originalname) {
+        updatedData.photoName = req.files.profilePhoto[0].originalname;
+      }
     }
     if (req.files?.signature?.[0]) {
       const [signatureId] = await uploadRegistrationImages(req.files, 'faculty', uploadedIds, { signatureOnly: true });
       if (existingRow.signature_public_id) replacedPublicIds.push(existingRow.signature_public_id);
       nextSignaturePublicId = signatureId;
+      if (req.files.signature[0].originalname) {
+        updatedData.signatureName = req.files.signature[0].originalname;
+      }
     }
 
     const displayName = `${title} ${fullName}`.trim();
@@ -455,12 +472,14 @@ exports.updateFacultyProfile = async (req, res) => {
       await deleteRegistrationImages(replacedPublicIds);
     }
 
+    const { getProfilePhotoUrl } = require('../services/registrationImages');
     res.set('Cache-Control', 'private, no-store');
     return res.json({
       message: 'Faculty profile updated successfully.',
       profile: {
         ...visibleFacultyProfile(calculateExperience(updatedData)),
-        profilePhotoUrl: require('../services/registrationImages').getProfilePhotoUrl(nextPhotoPublicId),
+        profilePhotoUrl: getProfilePhotoUrl(nextPhotoPublicId),
+        signatureUrl: getProfilePhotoUrl(nextSignaturePublicId),
       },
     });
   } catch (error) {

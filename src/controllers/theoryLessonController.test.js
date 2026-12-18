@@ -11,7 +11,7 @@ function fixture(subject = { subject_name: 'Computer Networks', subject_category
     require: name => name === '../config/db' ? { query: async (sql, params) => { queries.push(params); return [[subject].filter(Boolean)]; } }
       : name === '../services/cisWorkflow' ? { getCisWorkflow: () => ({ saveSource: async () => {} }) }
       : name === '../services/lessonPlanApprovalService' ? { assertEditable: async () => {} }
-      : { generateTheoryPlan: async input => { generations.push(input); return { entries: [], provider: 'groq' }; } },
+      : { generateTheoryPlan: async input => { generations.push(input); return { entries: [], provider: 'openai' }; } },
   });
   const res = { code: 200, set() {}, status(code) { this.code = code; return this; }, json(body) { this.body = body; return this; } };
   return { generate: exports.generate, queries, generations, res };
@@ -25,7 +25,7 @@ test('faculty identity and course name come from authenticated allocation, not s
   assert.equal(f.generations[0].subjectName, 'Computer Networks');
   assert.equal(f.generations[0].totalHours, 40);
 });
-test('other roles and unallocated or lab-only subjects cannot invoke Groq', async () => {
+test('other roles and unallocated or lab-only subjects cannot invoke OpenAI', async () => {
   for (const role of ['student', 'hod']) {
     const f = fixture(); await f.generate({ ...req, user: { role } }, f.res);
     assert.equal(f.res.code, 403); assert.equal(f.generations.length, 0);

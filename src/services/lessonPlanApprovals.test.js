@@ -155,3 +155,19 @@ test('a legacy submission saved after a Draft placeholder becomes visible to the
   assert.equal(approved.hodStatus, 'Approved');
   assert.deepEqual(approved.entries, input.entries);
 });
+test('HOD can revoke only current approved plans in their department and faculty can resubmit', async () => {
+ const { service }=fixture();
+ const saved=await service.submit('EC0001',input);
+ await assert.rejects(service.review('HODECE',saved.approvalId,{decision:'Revoked',revision:1,remarks:'Correction required'}),{status:409});
+ await service.review('HODECE',saved.approvalId,{decision:'Approved',revision:1,remarks:'Approved'});
+ await assert.rejects(service.review('HODCSE',saved.approvalId,{decision:'Revoked',revision:1,remarks:'Correction required'}),{status:403});
+ await assert.rejects(service.review('HODECE',saved.approvalId,{decision:'Revoked',revision:2,remarks:'Correction required'}),{status:409});
+ await assert.rejects(service.review('HODECE',saved.approvalId,{decision:'Revoked',revision:1,remarks:''}),{status:400});
+ const revoked=await service.review('HODECE',saved.approvalId,{decision:'Revoked',revision:1,remarks:'Please correct lecture topics'});
+ assert.equal(revoked.hodStatus,'Revoked');
+ await service.assertEditable('EC0001',criteria);
+ assert.equal((await service.notifications('EC0001')).notifications[0].decision,'Revoked');
+ await assert.rejects(service.review('HODECE',saved.approvalId,{decision:'Revoked',revision:1,remarks:'Repeat'}),{status:409});
+ const resubmitted=await service.submit('EC0001',{...input,revision:1});
+ assert.equal(resubmitted.hodStatus,'Submitted');assert.equal(resubmitted.revision,2);
+});

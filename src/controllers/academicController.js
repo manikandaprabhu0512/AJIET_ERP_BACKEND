@@ -2851,6 +2851,22 @@ const {
   deleteRegistrationImages,
 } = require("../services/registrationImages");
 
+let activityToDateReady = false;
+
+async function ensureStudentActivityToDateColumn() {
+  if (activityToDateReady) return;
+  const [cols] = await db.query(
+    "SHOW COLUMNS FROM student_extracurricular_activities",
+  );
+  const existing = new Set((cols || []).map((c) => c.Field));
+  if (!existing.has("to_date")) {
+    await db.query(
+      "ALTER TABLE student_extracurricular_activities ADD COLUMN to_date DATE NULL AFTER event_date",
+    );
+  }
+  activityToDateReady = true;
+}
+
 // 10. Get Extracurricular Activities for a student + eligible semester range (Option B)
 exports.getStudentActivities = async (req, res) => {
   try {
@@ -2858,6 +2874,8 @@ exports.getStudentActivities = async (req, res) => {
     if (!usn) {
       return res.status(400).json({ message: "USN is required." });
     }
+
+    await ensureStudentActivityToDateColumn();
 
     // Use the actual profile semester; course enrollments can include future terms.
     const maxSem = await require('../services/studentActivitySemester').currentActivitySemester(db, usn);
@@ -2870,7 +2888,7 @@ exports.getStudentActivities = async (req, res) => {
     // 2. Fetch existing activities for this student
     const [activities] = await db.query(
       `SELECT id, usn, semester, category, other_category_title, title,
-              organizer, event_date, certificate_url, created_at
+              organizer, event_date, to_date, certificate_url, created_at
        FROM student_extracurricular_activities
        WHERE UPPER(usn) = ?
        ORDER BY semester DESC, created_at DESC`,
@@ -2906,6 +2924,7 @@ exports.addStudentActivity = async (req, res) => {
       title,
       organizer,
       eventDate,
+      toDate,
       certificateUrl,
     } = req.body;
 
@@ -2918,6 +2937,13 @@ exports.addStudentActivity = async (req, res) => {
           "Semester, category, activity title, and certificate proof are mandatory.",
       });
     }
+    if (eventDate && toDate && String(toDate) < String(eventDate)) {
+      return res.status(400).json({
+        message: "To Date cannot be earlier than From Date.",
+      });
+    }
+
+    await ensureStudentActivityToDateColumn();
 
     if (category === "Others" && !otherCategoryTitle?.trim()) {
       return res.status(400).json({
@@ -2942,8 +2968,8 @@ exports.addStudentActivity = async (req, res) => {
       `
       INSERT INTO student_extracurricular_activities (
         usn, semester, category, other_category_title,
-        title, organizer, event_date, certificate_url
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        title, organizer, event_date, to_date, certificate_url
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `,
       [
         usn,
@@ -2953,6 +2979,7 @@ exports.addStudentActivity = async (req, res) => {
         title.trim(),
         organizer ? organizer.trim() : null,
         eventDate || null,
+        toDate || null,
         uploadedPublicId,
       ],
     );
@@ -2960,7 +2987,7 @@ exports.addStudentActivity = async (req, res) => {
     saved = true;
     const [[newRecord]] = await db.query(
       `SELECT id, usn, semester, category, other_category_title, title,
-              organizer, event_date, certificate_url, created_at
+              organizer, event_date, to_date, certificate_url, created_at
        FROM student_extracurricular_activities
        WHERE id = ?`,
       [insertResult.insertId],
@@ -3780,3 +3807,118 @@ exports.getFacultyPracticalBatches = async (req, res) => {
     });
   }
 };
+
+// 13. HOD Faculty Dossier (Full profile + achievements overview scoped to HOD department)
+exports.getHodFacultyDossier = async (req, res) => {
+  try {
+    if (req.user?.role !== "hod") {
+      return res.status(403).json({ message: "HOD access is required." });
+    }
+
+    const hodId = String(req.user.username || req.user.id || "")
+      .trim()
+      .toUpperCase();
+    const [[hod]] = await db.query(
+      `SELECT f.dept_code, d.dept_name
+       FROM faculty f
+       JOIN departments d ON d.dept_code = f.dept_code
+       WHERE UPPER(f.faculty_id) = ? AND f.is_hod = TRUE
+       LIMIT 1`,
+      [hodId],
+    );
+    if (!hod) {
+      return res.status(403).json({
+        message: "The signed-in HOD department could not be verified.",
+      });
+    }
+
+    const facultyId = String(req.params.facultyId || "")
+      .trim()
+      .toUpperCase();
+    if (!facultyId) {
+      return res.status(400).json({ message: "Faculty ID is required." });
+    }
+
+    const departmentFilter = getFacultyDepartmentFilter(hod.dept_code);
+    const [rows] = await db.query(
+      `SELECT fp.faculty_id, fp.title, fp.full_name, fp.department, fp.designation,
+              fp.registration_data, fp.profile_photo_public_id, fp.signature_public_id,
+              u.email AS user_email
+       FROM faculty_profiles fp
+       JOIN users u ON u.id = fp.user_id AND u.role = 'faculty'
+       JOIN departments d ON d.dept_code = ?
+       WHERE UPPER(fp.faculty_id) = ? AND ${departmentFilter.sql}
+       LIMIT 1`,
+      [hod.dept_code, facultyId, ...departmentFilter.values],
+    );
+    if (!rows.length) {
+      return res.status(404).json({
+        message: "Faculty member not found in your department.",
+      });
+    }
+
+    const row = rows[0];
+    const rawRegistration =
+      typeof row.registration_data === "string"
+        ? JSON.parse(row.registration_data)
+        : row.registration_data || {};
+
+    const { calculateExperience } = require("../services/facultyExperience");
+    const { visibleFacultyProfile } = require("../services/facultyRegistration");
+    const { getProfilePhotoUrl } = require("../services/registrationImages");
+    const {
+      fetchFacultyAchievementsByFacultyId,
+    } = require("./facultyAchievementsController");
+
+    const visibleProfile = visibleFacultyProfile(
+      calculateExperience(rawRegistration),
+    );
+    const profile = {
+      ...visibleProfile,
+      facultyId: row.faculty_id,
+      title: row.title || visibleProfile.title || "",
+      fullName: row.full_name || visibleProfile.fullName || "",
+      name: `${row.title || visibleProfile.title || ""} ${row.full_name || visibleProfile.fullName || ""}`.trim(),
+      department: row.department || visibleProfile.department || hod.dept_name,
+      designation: row.designation || visibleProfile.designation || "",
+      email: visibleProfile.email || row.user_email || "",
+      isHod: UPPER_HOD_MATCH(row.designation || visibleProfile.designation),
+      profilePhotoUrl: getProfilePhotoUrl(row.profile_photo_public_id),
+      signatureUrl: getProfilePhotoUrl(row.signature_public_id),
+    };
+
+    const achievementsData = await fetchFacultyAchievementsByFacultyId(facultyId);
+    const counts = {
+      publications: achievementsData.publications.length,
+      patents: achievementsData.patents.length,
+      funding: achievementsData.funding.length,
+      research: achievementsData.research.length,
+      awards: achievementsData.awards.length,
+      workshops: achievementsData.workshops.length,
+      fdp: achievementsData.fdp.length,
+      universityResponsibilities: achievementsData.universityResponsibilities.length,
+    };
+    const totalCount = Object.values(counts).reduce((sum, n) => sum + n, 0);
+
+    res.set("Cache-Control", "private, no-store");
+    return res.json({
+      success: true,
+      facultyId,
+      profile,
+      achievements: {
+        ...achievementsData,
+        counts,
+        totalCount,
+      },
+    });
+  } catch (err) {
+    console.error("Error fetching HOD faculty dossier:", err);
+    return res.status(500).json({
+      message: "Failed to load faculty profile and achievements.",
+    });
+  }
+};
+
+function UPPER_HOD_MATCH(designation) {
+  return String(designation || "").toUpperCase().includes("HOD");
+}

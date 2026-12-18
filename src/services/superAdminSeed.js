@@ -1,4 +1,3 @@
-const bcrypt = require('bcryptjs');
 
 const DEFAULT_ADMIN_USERNAME = 'admin';
 const DEFAULT_ADMIN_EMAIL = 'admin@ajiet.edu.in';
@@ -15,7 +14,7 @@ async function ensureDefaultSuperAdmin(db) {
       );
       if (existing.length > 0) return;
 
-      const passwordHash = await bcrypt.hash(DEFAULT_ADMIN_PASSWORD, 10);
+      const passwordHash = DEFAULT_ADMIN_PASSWORD;
       await db.query(
         `INSERT IGNORE INTO users (username, email, password_hash, role, is_first_login)
          VALUES (?, ?, ?, 'superadmin', 0)`,

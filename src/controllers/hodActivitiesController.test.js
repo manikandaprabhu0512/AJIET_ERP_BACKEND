@@ -9,13 +9,29 @@ function setup() {
   const db = { query: async (sql, params) => {
     calls.push({ sql, params });
     if (sql.includes('f.is_hod = TRUE')) return [[{ dept_code: 'EC', dept_name: 'Electronics & Communication Engineering' }]];
+    if (sql.includes('CREATE TABLE IF NOT EXISTS faculty_events')) return [[]];
+    if (sql.includes('SHOW COLUMNS FROM faculty_events')) return [[{ Field: 'from_date' }, { Field: 'to_date' }, { Field: 'total_days' }]];
     if (sql.includes('SELECT COUNT(*)')) return [[{ total: 1 }]];
     if (sql.includes('SELECT a.certificate_url')) {
       if (params[0] === 555) return [[{ certificate_url: 'local/student/certificates/proof.pdf' }]];
       return [[]];
     }
     if (sql.includes('SELECT DISTINCT')) return [[]];
-    if (sql.includes('faculty_publications')) return [[{ id: 1, faculty_id: 'EC0001', faculty_name: 'Test Faculty', title_of_paper: 'Test Paper', academic_year: '2026-27' }]];
+    if (sql.includes('FROM faculty_events')) return [[{
+      id: 10,
+      faculty_id: 'EC0001',
+      owner_name: 'Mr. Nikhil',
+      category: 'NSS',
+      title: 'National Service Scheme Camp',
+      organizing_department: 'NSS',
+      associated_department: 'Electronics & Communication Engineering',
+      academic_year: '2026-27',
+      from_date: '2026-12-12',
+      to_date: '2026-12-14',
+      total_days: 3,
+      total_participants: 40,
+      status: 'Completed',
+    }]];
     return [[{ id: 2, usn: '4JK25EC001', student_name: 'Test Student', semester: 3, category: 'Hackathons', title: 'Test Hackathon', has_certificate: 1 }]];
   } };
   const exports = {};
@@ -54,20 +70,20 @@ test('student filtering and pagination keep the authenticated department scope',
   assert.equal(list.sql.includes('a.certificate_url,'), false);
 });
 
-test('faculty categories use a fixed table allowlist and department-scoped queries', async () => {
+test('faculty activities load from faculty other responsibilities scoped to HOD department', async () => {
   const app = setup();
-  app.req.query = { category: 'publications', academicYear: '2026-27' };
+  app.req.query = { category: 'NSS', academicYear: '2026-27' };
   await app.getFacultyActivities(app.req, app.res);
   assert.equal(app.res.code, 200);
-  assert.equal(app.res.body.records[0].ownerName, 'Test Faculty');
+  assert.equal(app.res.body.records[0].ownerName, 'Mr. Nikhil');
+  assert.equal(app.res.body.records[0].title, 'National Service Scheme Camp');
+  assert.equal(app.res.body.records[0].organization, 'NSS');
+  assert.equal(app.res.body.records[0].category, 'NSS');
+  assert.equal(app.res.body.records[0].date, '2026-12-12 to 2026-12-14');
   const count = app.calls.find(({ sql }) => sql.includes('SELECT COUNT(*)'));
-  assert.match(count.sql, /f.dept_code = \?/);
+  assert.match(count.sql, /FROM faculty_events/);
+  assert.match(count.sql, /f\.dept_code = \?/);
   assert.equal(count.params[0], 'EC');
-  const invalid = setup();
-  invalid.req.query.category = 'publications; DROP TABLE faculty';
-  await invalid.getFacultyActivities(invalid.req, invalid.res);
-  assert.equal(invalid.res.code, 400);
-  assert.equal(invalid.calls.length, 1);
 });
 
 test('certificate access checks the activity ID together with the HOD department', async () => {

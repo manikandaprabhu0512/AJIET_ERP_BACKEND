@@ -1,4 +1,3 @@
-const bcrypt = require('bcryptjs');
 const db = require('../src/config/db');
 const { HOD_ACCOUNTS } = require('../src/services/hodAccounts');
 
@@ -36,7 +35,7 @@ async function migrate() {
       } else {
         await connection.query(`INSERT INTO faculty (faculty_id, name, dept_code, designation, email, password_hash, is_hod, is_first_login)
           VALUES (?, ?, ?, 'Head of Department', ?, ?, TRUE, TRUE)`,
-        [username, `HOD - ${department.dept_name}`, deptCode, email, await bcrypt.hash(username, 10)]);
+        [username, `HOD - ${department.dept_name}`, deptCode, email, username]);
         created++;
       }
       // Never reset a password or completed profile when the migration is rerun.

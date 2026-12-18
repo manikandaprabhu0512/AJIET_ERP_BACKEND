@@ -22,6 +22,7 @@ async function createFacultyAchievementsTables() {
       citations INT DEFAULT 0,
       is_starred_citation BOOLEAN DEFAULT FALSE,
       year INT DEFAULT NULL,
+      publication_date DATE NULL,
       document_name VARCHAR(255) DEFAULT '',
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
       INDEX idx_fp_fac_year (faculty_id, academic_year)
@@ -36,6 +37,17 @@ async function createFacultyAchievementsTables() {
         "ALTER TABLE faculty_publications ADD COLUMN document_name VARCHAR(255) DEFAULT '' AFTER year"
       );
       console.log('✅ Added document_name column to faculty_publications.');
+    }
+  }
+  {
+    const [dateColumn] = await db.query(
+      "SHOW COLUMNS FROM faculty_publications LIKE 'publication_date'"
+    );
+    if (dateColumn.length === 0) {
+      await db.query(
+        'ALTER TABLE faculty_publications ADD COLUMN publication_date DATE NULL AFTER year'
+      );
+      console.log('Added publication_date column to faculty_publications.');
     }
   }
   console.log('✅ faculty_publications table ready.');

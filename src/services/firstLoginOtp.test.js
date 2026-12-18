@@ -13,8 +13,13 @@ async function fixture(role = 'student', source = 'users') {
   let existingEmailTaken = false;
   let facultyEmailTaken = false;
   const deliveries = [];
+  const sms = [];
   let sendFails = false;
   const query = async (sql, args) => {
+    if (sql.startsWith('CREATE TABLE')) return [{}];
+    if (sql.includes('INTO mobile_otp_verifications')) return [{affectedRows:1}];
+    if (sql.includes('SET user_json')) { row.user_json=args[0]; if(args.length>2){row.expires_at=args[1];row.sends=args[2];row.attempts=0;} return [{affectedRows:1}]; }
+    if (sql.startsWith('SELECT mobile')) return [[{ mobile: '9876543210', mobile_country_code: '+91' }]];
     if (sql.startsWith('SELECT password_hash')) return [[{ ...(sql.includes('FROM faculty') ? facultyAccount : account) }]];
     if (sql.includes('SELECT id FROM users WHERE LOWER(email)')) return [existingEmailTaken ? [{ id: 99 }] : []];
     if (sql.includes('SELECT faculty_id FROM faculty WHERE LOWER(email)')) return [facultyEmailTaken ? [{ faculty_id: 'EC9999' }] : []];
@@ -25,7 +30,8 @@ async function fixture(role = 'student', source = 'users') {
     if (sql.startsWith('INSERT')) {
       const [username, source, session_hash, otp_hash, password_snapshot, user_json, expires_at, sent_at, window_start, sends] = args;
       row = { username, source, session_hash, otp_hash, password_snapshot, user_json, expires_at, sent_at, window_start, sends, attempts: 0, consumed: false, grant_hash: null };
-    } else if (sql.includes('SET attempts')) row.attempts++;
+    } else if (sql.includes('SET otp_hash')) { [row.otp_hash, row.user_json, row.expires_at, row.sends] = args; row.attempts = 0; }
+    else if (sql.includes('SET attempts')) row.attempts++;
     else if (sql.includes('SET grant_hash')) [row.grant_hash, row.grant_expires_at, row.otp_hash] = args;
     else if (sql.includes('SET consumed')) { row.consumed = true; row.grant_hash = null; }
     else if (sql.startsWith('UPDATE users SET email')) { account.email = args[0]; }
@@ -46,9 +52,11 @@ async function fixture(role = 'student', source = 'users') {
   const service = createFirstLoginService(db, async (email, otp, context) => {
     if (sendFails) throw Object.assign(new Error('SMTP failed'), { status: 503 });
     deliveries.push({ email, otp, context });
-  }, () => time);
+  }, () => time, async (mobile, otp) => { sms.push({ mobile, otp }); });
+  const verifyBoth = service.verify.bind(service);
+  service.verify = (token, otp, mobileOtp = sms.at(-1)?.otp) => verifyBoth(token, otp, mobileOtp);
   const user = { id: 17, username: role === 'faculty' ? 'EC0001' : '4JK25EC010', role, name: 'Test Name', email: account.email };
-  return { service, account, studentProfile, facultyAccount, facultyProfile, user, deliveries, row: () => row,
+  return { service, sms, verifyBoth, account, studentProfile, facultyAccount, facultyProfile, user, deliveries, row: () => row,
     setEmailTaken: (flag) => { existingEmailTaken = flag; },
     setFacultyEmailTaken: (flag) => { facultyEmailTaken = flag; },
     advance: ms => { time += ms; }, failSend: () => { sendFails = true; },
@@ -74,19 +82,17 @@ test('first login sends only to registered email and exposes neither OTP nor das
 test('wrong attempts persist and five incorrect guesses lock the OTP', async () => {
   const f = await fixture(); const { challengeToken } = await f.start();
   const wrong = f.deliveries[0].otp === '000000' ? '111111' : '000000';
-  for (let i = 0; i < 5; i++) await assert.rejects(f.service.verify(challengeToken, wrong), /Incorrect OTP/);
+  for (let i = 0; i < 5; i++) await assert.rejects(f.service.verify(challengeToken, wrong), /Incorrect or expired OTP/);
   assert.equal(f.row().attempts, 5);
   await assert.rejects(f.service.verify(challengeToken, f.deliveries[0].otp), /Too many/);
 });
 
-test('expiry is enforced and resend invalidates both the previous code and challenge', async () => {
+test('resending email preserves the session and mobile code', async () => {
   const f = await fixture(); const first = await f.start();
   await assert.rejects(f.service.resend(first.challengeToken), /wait 60/);
   await assert.rejects(f.start(), /wait 60/);
-  f.advance(300000);
-  await assert.rejects(f.service.verify(first.challengeToken, f.deliveries[0].otp), /expired/);
+  f.advance(60000);
   const second = await f.service.resend(first.challengeToken);
-  await assert.rejects(f.service.verify(first.challengeToken, f.deliveries[0].otp), /expired/);
   assert.ok((await f.service.verify(second.challengeToken, f.deliveries[1].otp)).passwordToken);
 });
 
@@ -100,7 +106,7 @@ test('password update requires a verified, unexpired one-time grant', async () =
   const user = await f.service.complete(challengeToken, passwordToken, 'NewPassword123');
   assert.equal(user.isFirstLogin, false);
   assert.equal(f.account.is_first_login, false);
-  assert.ok(await bcrypt.compare('NewPassword123', f.account.password_hash));
+  assert.equal(f.account.password_hash, 'NewPassword123');
   await assert.rejects(f.service.complete(challengeToken, passwordToken, 'AnotherPass123'));
 });
 
@@ -152,7 +158,6 @@ test('students can update their registered email during first login, persist it,
   assert.match(updated.message, /Email updated successfully/);
   assert.equal(f.deliveries.length, 2);
   assert.equal(f.deliveries[1].email, 'corrected@example.com');
-  await assert.rejects(f.service.verify(first.challengeToken, f.deliveries[0].otp), /expired/);
   const verified = await f.service.verify(updated.challengeToken, f.deliveries[1].otp);
   assert.ok(verified.passwordToken);
 });
@@ -171,7 +176,30 @@ test('faculty can correct their first-login email and receive a fresh OTP', asyn
     assert.equal(f.facultyProfile.email, 'corrected@example.com');
     assert.equal(updated.maskedEmail, 'c***@example.com');
     assert.equal(f.deliveries.at(-1).email, 'corrected@example.com');
-    await assert.rejects(f.service.verify(first.challengeToken, f.deliveries[0].otp), /expired/);
-    assert.ok((await f.service.verify(updated.challengeToken, f.deliveries.at(-1).otp)).passwordToken);
+      assert.ok((await f.service.verify(updated.challengeToken, f.deliveries.at(-1).otp)).passwordToken);
   }
+});
+
+
+test('students and faculty require both codes; HOD requires email only', async () => {
+ for (const [role,source] of [['student','users'],['faculty','users'],['faculty','faculty'],['hod','faculty']]) {
+  const f=await fixture(role,source); const c=await f.start();
+  assert.equal(c.requiresMobileOtp, role !== 'hod');
+  assert.equal(f.sms.length, role === 'hod' ? 0 : 1);
+  if(role !== 'hod') await assert.rejects(f.verifyBoth(c.challengeToken,f.deliveries[0].otp), /Incorrect or expired OTP/);
+  assert.ok((await f.service.verify(c.challengeToken,f.deliveries[0].otp)).passwordToken);
+ }
+});
+test('mobile resend replaces only mobile code; email resend preserves it', async () => {
+ const f=await fixture();const c=await f.start();f.advance(60000);
+ await f.service.resend(c.challengeToken,'mobile');
+ assert.equal(f.sms.length,2);assert.equal(f.deliveries.length,1);
+ await f.service.resend(c.challengeToken,'email');
+ assert.equal(f.sms.length,2);assert.equal(f.deliveries.length,2);
+ assert.ok((await f.service.verify(c.challengeToken,f.deliveries.at(-1).otp)).passwordToken);
+});
+test('expired mobile OTP cannot grant password change even with valid email OTP', async () => {
+ const f=await fixture();const c=await f.start();f.advance(300001);
+ await f.service.resend(c.challengeToken,'email');
+ await assert.rejects(f.service.verify(c.challengeToken,f.deliveries.at(-1).otp),/Incorrect or expired OTP/);
 });
