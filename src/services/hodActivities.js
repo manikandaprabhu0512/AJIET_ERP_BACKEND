@@ -1,3 +1,5 @@
+const localFiles = require('./localFiles');
+
 const facultyActivityTypes = {
   publications: { label: 'Publications', table: 'faculty_publications', title: 'title_of_paper', organization: 'journal_conference_name', date: 'publication_date' },
   patents: { label: 'Patents', table: 'faculty_patents', title: 'title', organization: 'applicant_name', date: 'filed_date' },
@@ -28,6 +30,54 @@ function facultyActivity(row, category) {
     academicYear: row.academic_year, details, link: doi };
 }
 
+function facultyEventActivity(row) {
+  const fromDate = displayValue(row.from_date || row.program_date);
+  const toDate = displayValue(row.to_date);
+  const totalDays = Number(row.total_days) || 1;
+  const dateDisplay = toDate && toDate !== fromDate ? `${fromDate} to ${toDate}` : fromDate;
+  const socialUrl = typeof row.social_media_link === 'string' && /^https?:\/\//i.test(row.social_media_link)
+    ? row.social_media_link
+    : null;
+  const reportUrl = row.report_file_key ? localFiles.url(row.report_file_key) : '';
+
+  const details = [
+    ['Academic Year', row.academic_year],
+    ['Type of Event', row.category || 'Others'],
+    ['From Date', fromDate || '-'],
+    ['To Date', toDate || '-'],
+    ['Total Days', `${totalDays} ${totalDays === 1 ? 'Day' : 'Days'}`],
+    ['Organizing Department', row.organizing_department],
+    ['Associated Department', row.associated_department],
+    ['Resource Person Details', row.resource_person_details],
+    ['Student Count', row.student_count ?? 0],
+    ['Faculty Count', row.faculty_count ?? 0],
+    ['External Participants', row.external_participant_count ?? 0],
+    ['Total Participants', row.total_participants ?? 0],
+    ['PO Mapping', row.po_mapping],
+    ['Coordinators', row.coordinators],
+    ['Expenditure', row.expenditure],
+    ['Status', row.status || 'Completed'],
+    ['Uploaded Report', row.report_file_name],
+  ]
+    .filter(([, value]) => value !== undefined && value !== null && value !== '')
+    .map(([label, value]) => ({ label, value: displayValue(value) }));
+
+  return {
+    id: row.id,
+    ownerId: row.faculty_id,
+    ownerName: row.owner_name || row.faculty_name || row.faculty_id,
+    category: row.category || 'Others',
+    title: row.title || '',
+    organization: row.organizing_department || '',
+    date: dateDisplay,
+    academicYear: row.academic_year || '',
+    details,
+    link: socialUrl,
+    reportUrl,
+    reportFileName: row.report_file_name || '',
+  };
+}
+
 function studentActivity(row) {
   return { id: row.id, ownerId: row.usn, ownerName: row.student_name,
     category: row.category === 'Others' ? row.other_category_title || 'Others' : row.category,
@@ -37,4 +87,4 @@ function studentActivity(row) {
       .map(([label, value]) => ({ label, value: displayValue(value) })) };
 }
 
-module.exports = { facultyActivityTypes, facultyActivity, studentActivity };
+module.exports = { facultyActivityTypes, facultyActivity, facultyEventActivity, studentActivity };

@@ -24,7 +24,7 @@ test('faculty registration and profile fetching preserve the updated form contra
     getConnection: async () => connection,
     query: async (sql, params) => {
       if (sql.includes('FROM departments')) return [[{ dept_code: 'BH' }]];
-      if (sql.includes('FROM faculty_profiles')) return [[{ registration_data: JSON.stringify(saved), profile_photo_public_id: 'photo' }]];
+      if (sql.includes('FROM faculty_profiles')) return [[{ registration_data: JSON.stringify(saved), profile_photo_public_id: 'photo', signature_public_id: 'signature' }]];
       if (sql.includes('FROM faculty') && sql.includes('REPLACE(REPLACE')) return [existingMobiles];
       if (sql.includes('FROM faculty')) return [existingFaculty];
       return [[]];
@@ -140,6 +140,7 @@ test('faculty profile update updates fields, experience, and photo while locking
       RegistrationImageError: class extends Error {},
       uploadRegistrationImages: async (_files, role, _ids, options) => {
         assert.equal(role, 'faculty');
+        if (options?.signatureOnly) return ['new-signature'];
         assert.equal(options?.photoOnly, true);
         return ['new-photo'];
       },
@@ -163,7 +164,10 @@ test('faculty profile update updates fields, experience, and photo while locking
 
   await exports.updateFacultyProfile({
     user: { id: 42, role: 'faculty' },
-    files: { profilePhoto: [{ originalname: 'portrait.jpg' }] },
+    files: {
+      profilePhoto: [{ originalname: 'portrait.jpg' }],
+      signature: [{ originalname: 'sig.png' }],
+    },
     body: {
       facultyId: 'EVIL999',
       department: 'Computer Science and Engineering',
@@ -179,11 +183,13 @@ test('faculty profile update updates fields, experience, and photo while locking
   assert.deepEqual(Array.from(updatedUsersEmail), ['updated@example.com', 42]);
   assert.equal(updatedFacultyParams[0], 'Prof. Updated Faculty Name');
   assert.equal(updatedProfileParams[4], 'new-photo');
-  assert.deepEqual(deletedIds, ['old-photo']);
+  assert.equal(updatedProfileParams[5], 'new-signature');
+  assert.deepEqual(deletedIds, ['old-photo', 'old-sig']);
   assert.equal(body.profile.facultyId, 'BH0001');
   assert.equal(body.profile.department, 'Basic Science and Humanities (Others)');
   assert.equal(body.profile.fullName, 'Updated Faculty Name');
   assert.equal(body.profile.profilePhotoUrl, 'url:new-photo');
+  assert.equal(body.profile.signatureUrl, 'url:new-signature');
   assert.equal(body.profile.totalProfessionalExperience, 5.5);
 });
 

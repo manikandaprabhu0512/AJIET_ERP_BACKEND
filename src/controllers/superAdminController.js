@@ -2,6 +2,10 @@ const db = require('../config/db');
 const { ensureAccountBlockColumns } = require('../services/accountBlockSchema');
 const { isLegacyHash } = require('../services/passwords');
 const {
+  getStudentProfileEditStatus,
+  setStudentProfileEditStatus,
+} = require('../services/studentEditPermission');
+const {
   facultyDepartmentAliases,
   getStudentBranchValues,
 } = require('../services/departmentScope');
@@ -261,6 +265,8 @@ exports.getDirectory = async (req, res) => {
       ]),
     ].sort((a, b) => a.localeCompare(b));
 
+    const studentProfileEdit = await getStudentProfileEditStatus(db);
+
     res.set('Cache-Control', 'no-store');
     return res.json({
       success: true,
@@ -273,6 +279,8 @@ exports.getDirectory = async (req, res) => {
       students,
       faculties,
       hods,
+      studentProfileEditEnabled: studentProfileEdit.enabled,
+      studentProfileEditMeta: studentProfileEdit,
     });
   } catch (error) {
     console.error('Error loading Super Admin directory:', error);
@@ -684,5 +692,27 @@ exports.deleteAccount = async (req, res) => {
     return res.status(500).json({ message: 'Failed to delete account.' });
   } finally {
     if (connection) connection.release();
+  }
+};
+
+exports.toggleStudentProfileEdit = async (req, res) => {
+  try {
+    const { enabled } = req.body || {};
+    if (typeof enabled !== 'boolean') {
+      return res.status(400).json({ message: 'Enabled flag (boolean) is required.' });
+    }
+    const actor = req.user?.username || 'admin';
+    const status = await setStudentProfileEditStatus(db, enabled, actor);
+    return res.json({
+      success: true,
+      enabled: status.enabled,
+      meta: status,
+      message: status.enabled
+        ? 'Student profile editing enabled. Students have been notified.'
+        : 'Student profile editing disabled.',
+    });
+  } catch (error) {
+    console.error('Error toggling student profile edit permission:', error);
+    return res.status(500).json({ message: 'Failed to update student edit permission.' });
   }
 };

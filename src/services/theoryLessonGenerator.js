@@ -19,7 +19,7 @@ async function extractSyllabusText(file, options = {}) {
     const info = await parser.getInfo();
     if (info.total > 40)
       throw fail("Upload a syllabus with at most 40 pages.", 400);
-    return await require('./syllabusOcr').extractPdfPages(parser, options);
+    return await require("./syllabusOcr").extractPdfPages(parser, options);
   } catch (error) {
     if (error.status) throw error;
     throw fail(
@@ -229,7 +229,9 @@ async function generateTheoryPlan({
       "Theory generation is not configured. Add your OPENAI_API_KEY to the backend .env and restart the backend.",
       503,
     );
-  const syllabus = parseTheorySyllabus(syllabusText ?? await extractSyllabusText(file, { env, fetchImpl }));
+  const syllabus = parseTheorySyllabus(
+    syllabusText ?? (await extractSyllabusText(file, { env, fetchImpl })),
+  );
   const hours = allocateModuleHours(syllabus.modules, totalHours);
   const lectures = [];
   for (const [moduleIndex, module] of syllabus.modules.entries()) {

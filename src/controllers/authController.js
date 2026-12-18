@@ -9,6 +9,10 @@ const hodProfiles = createHodProfileService(db);
 const { RegistrationImageError, uploadRegistrationImages, deleteRegistrationImages } = require('../services/registrationImages');
 const { ensureDefaultSuperAdmin } = require('../services/superAdminSeed');
 const { ensureAccountBlockColumns } = require('../services/accountBlockSchema');
+const {
+  getStudentProfileEditStatus,
+  markStudentEditNoticeRead,
+} = require('../services/studentEditPermission');
 
 // Helper to generate JWT token
 const generateToken = (user) => {
@@ -495,11 +499,219 @@ exports.getProfile = async (req, res) => {
       return res.status(404).json({ message: 'Profile not found.' });
     }
 
+    const editPermission = await getStudentProfileEditStatus(db, userId);
+
     res.set('Cache-Control', 'private, no-store');
-    res.json({ profile: { ...rows[0], profilePhotoUrl: require('../services/registrationImages').getProfilePhotoUrl(rows[0].profile_photo_public_id) } });
+    res.json({
+      profile: {
+        ...rows[0],
+        profilePhotoUrl: require('../services/registrationImages').getProfilePhotoUrl(rows[0].profile_photo_public_id),
+        studentProfileEditEnabled: editPermission.enabled,
+        studentProfileEditVersion: editPermission.version,
+        studentProfileEditUpdatedAt: editPermission.updatedAt,
+        studentProfileEditNoticeRead: editPermission.noticeRead,
+      },
+    });
   } catch (error) {
     console.error('Fetch profile error:', error);
     res.status(500).json({ message: 'Failed to fetch student profile.', error: error.message });
+  }
+};
+
+exports.markStudentProfileEditNoticeRead = async (req, res) => {
+  try {
+    if (String(req.user?.role || '').toLowerCase() !== 'student') {
+      return res.status(403).json({ message: 'Only students can acknowledge profile edit notices.' });
+    }
+    const result = await markStudentEditNoticeRead(db, req.user.id, req.body?.version);
+    return res.json(result);
+  } catch (error) {
+    console.error('Acknowledge student edit notice error:', error);
+    return res.status(500).json({ message: 'Failed to mark notification as read.' });
+  }
+};
+
+exports.updateStudentProfile = async (req, res) => {
+  let connection;
+  try {
+    if (String(req.user?.role || '').toLowerCase() !== 'student') {
+      return res.status(403).json({ message: 'Only students can update their own profile here.' });
+    }
+    const userId = req.user.id;
+    const editPermission = await getStudentProfileEditStatus(db, userId);
+    if (!editPermission.enabled) {
+      return res.status(403).json({
+        message: 'Profile editing is currently disabled by Super Admin.',
+      });
+    }
+
+    const data = req.body || {};
+    const parentContactType = data.parentContactType || 'Parents';
+    if (!['Parents', 'Guardian'].includes(parentContactType)) {
+      return res.status(400).json({ message: 'Select Parents or Guardian.' });
+    }
+    const isGuardian = parentContactType === 'Guardian';
+
+    const fullName = typeof data.fullName === 'string' ? data.fullName.trim() : '';
+    const email = typeof data.email === 'string' ? data.email.trim().toLowerCase() : '';
+    const mobileCountryCode = typeof data.mobileCountryCode === 'string' && data.mobileCountryCode.trim()
+      ? data.mobileCountryCode.trim()
+      : '+91';
+    const mobile = typeof data.mobile === 'string' ? data.mobile.replace(/\D/g, '') : '';
+    const fatherMobileCountryCode = typeof data.fatherMobileCountryCode === 'string' && data.fatherMobileCountryCode.trim()
+      ? data.fatherMobileCountryCode.trim()
+      : '+91';
+    const fatherMobile = typeof data.fatherMobile === 'string' ? data.fatherMobile.replace(/\D/g, '') : '';
+    const motherMobileCountryCode = typeof data.motherMobileCountryCode === 'string' && data.motherMobileCountryCode.trim()
+      ? data.motherMobileCountryCode.trim()
+      : '+91';
+    const motherMobile = isGuardian
+      ? ''
+      : (typeof data.motherMobile === 'string' ? data.motherMobile.replace(/\D/g, '') : '');
+    const pgContactCountryCode = typeof data.pgContactCountryCode === 'string' && data.pgContactCountryCode.trim()
+      ? data.pgContactCountryCode.trim()
+      : '+91';
+    const pgContactNumber = typeof data.pgContactNumber === 'string' ? data.pgContactNumber.replace(/\D/g, '') : '';
+    const abcId = typeof data.abcId === 'string' ? data.abcId.trim() : '';
+
+    if (!fullName || !email || !mobile) {
+      return res.status(400).json({ message: 'Full Name, Email Address, and Mobile Number are required.' });
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+      return res.status(400).json({ message: 'Enter a valid email address.' });
+    }
+    const mobileError = phoneValidationError(mobile, mobileCountryCode);
+    if (mobileError) return res.status(400).json({ message: mobileError });
+    const fatherMobileError = phoneValidationError(fatherMobile, fatherMobileCountryCode);
+    if (fatherMobileError) return res.status(400).json({ message: fatherMobileError });
+    const motherMobileError = phoneValidationError(motherMobile, motherMobileCountryCode);
+    if (motherMobileError) return res.status(400).json({ message: motherMobileError });
+    const pgContactError = phoneValidationError(pgContactNumber, pgContactCountryCode);
+    if (pgContactError) return res.status(400).json({ message: pgContactError });
+    if (abcId && !/^\d{12}$/.test(abcId)) {
+      return res.status(400).json({ message: 'ABC ID must be exactly 12 digits when provided.' });
+    }
+
+    const [dupUsers] = await db.query(
+      'SELECT id FROM users WHERE LOWER(email) = ? AND id <> ? LIMIT 1',
+      [email, userId],
+    );
+    if (dupUsers.length > 0) {
+      return res.status(409).json({ message: 'This email address is already registered to another account.' });
+    }
+
+    const [dupMobile] = await db.query(
+      `SELECT user_id FROM student_profiles
+       WHERE TRIM(mobile) = ? AND COALESCE(NULLIF(TRIM(mobile_country_code), ''), '+91') = ? AND user_id <> ?
+       LIMIT 1`,
+      [mobile, mobileCountryCode, userId],
+    );
+    if (dupMobile.length > 0) {
+      return res.status(409).json({ message: 'This mobile number is already registered to another student.' });
+    }
+
+    connection = await db.getConnection();
+    await connection.beginTransaction();
+
+    await connection.query('UPDATE users SET email = ? WHERE id = ?', [email, userId]);
+    await connection.query(
+      `UPDATE student_profiles
+       SET full_name = ?,
+           dob = ?,
+           gender = ?,
+           blood_group = ?,
+           place_of_stay = ?,
+           religion = ?,
+           caste = ?,
+           category = ?,
+           pg_owner_name = ?,
+           pg_contact_country_code = ?,
+           pg_contact_number = ?,
+           pg_address = ?,
+           abc_id = ?,
+           student_ssid = ?,
+           email = ?,
+           mobile_country_code = ?,
+           mobile = ?,
+           state = ?,
+           district = ?,
+           city = ?,
+           address_line1 = ?,
+           pincode = ?,
+           parent_contact_type = ?,
+           father_name = ?,
+           father_occupation = ?,
+           father_mobile_country_code = ?,
+           father_mobile = ?,
+           mother_name = ?,
+           mother_occupation = ?,
+           mother_mobile_country_code = ?,
+           mother_mobile = ?
+       WHERE user_id = ?`,
+      [
+        fullName,
+        data.dob || null,
+        String(data.gender || '').trim(),
+        String(data.bloodGroup || '').trim(),
+        String(data.placeOfStay || '').trim(),
+        String(data.religion || '').trim(),
+        String(data.caste || '').trim(),
+        String(data.category || '').trim(),
+        String(data.pgOwnerName || '').trim(),
+        pgContactCountryCode,
+        pgContactNumber,
+        String(data.pgAddress || '').trim(),
+        abcId || null,
+        String(data.studentSsid || '').trim(),
+        email,
+        mobileCountryCode,
+        mobile,
+        String(data.state || '').trim(),
+        String(data.district || '').trim(),
+        String(data.city || '').trim(),
+        String(data.addressLine1 || '').trim(),
+        String(data.pincode || '').trim(),
+        parentContactType,
+        String(data.fatherName || '').trim(),
+        String(data.fatherOccupation || '').trim(),
+        fatherMobileCountryCode,
+        fatherMobile,
+        isGuardian ? '' : String(data.motherName || '').trim(),
+        isGuardian ? '' : String(data.motherOccupation || '').trim(),
+        isGuardian ? '+91' : motherMobileCountryCode,
+        motherMobile,
+        userId,
+      ],
+    );
+
+    await connection.commit();
+
+    const [updatedRows] = await db.query(
+      'SELECT * FROM student_profiles WHERE user_id = ? LIMIT 1',
+      [userId],
+    );
+    const updatedRow = updatedRows[0];
+    return res.json({
+      success: true,
+      message: 'Your profile has been updated successfully.',
+      profile: {
+        ...updatedRow,
+        profilePhotoUrl: require('../services/registrationImages').getProfilePhotoUrl(updatedRow.profile_photo_public_id),
+        studentProfileEditEnabled: editPermission.enabled,
+        studentProfileEditVersion: editPermission.version,
+        studentProfileEditUpdatedAt: editPermission.updatedAt,
+        studentProfileEditNoticeRead: editPermission.noticeRead,
+      },
+    });
+  } catch (error) {
+    if (connection) await connection.rollback();
+    if (error.code === 'ER_DUP_ENTRY') {
+      return res.status(409).json({ message: 'Email or mobile number is already used by another account.' });
+    }
+    console.error('Update student profile error:', error);
+    return res.status(500).json({ message: 'Failed to update student profile.' });
+  } finally {
+    if (connection) connection.release();
   }
 };
 

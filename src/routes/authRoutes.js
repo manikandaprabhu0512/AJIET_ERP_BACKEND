@@ -21,6 +21,8 @@ router.post('/update-password', loginLimit, authController.updatePassword);
 
 // Protected endpoints (Requires Authorization: Bearer <token>)
 router.get('/profile', verifyToken, authController.getProfile);
+router.put('/profile', verifyToken, authController.updateStudentProfile);
+router.post('/student-edit-notice/read', verifyToken, authController.markStudentProfileEditNoticeRead);
 router.get('/faculty-profile', verifyToken, facultyController.getFacultyProfile);
 router.put('/faculty-profile', verifyToken, facultyProfileUpdateUpload, facultyController.updateFacultyProfile);
 router.post('/change-password', verifyToken, authController.changePassword);

@@ -29,10 +29,10 @@ function secret() {
   if (process.env.NODE_ENV === 'production') throw Error('JWT_SECRET must be configured.');
   return 'ajiet_super_secret_jwt_key_2026_secure';
 }
-function url(key, attachment = false) {
+function url(key, attachment = false, expiresIn = '1h') {
   if (!key?.startsWith('local/')) return null;
   resolve(key);
-  const token = jwt.sign({key, attachment, purpose:'local-upload'}, secret(), {expiresIn:'1h'});
+  const token = jwt.sign({key, attachment, purpose:'local-upload'}, secret(), {expiresIn});
   const base = (process.env.PUBLIC_API_URL || `http://localhost:${process.env.PORT || 5000}`).replace(/\/$/, '');
   return `${base}/api/uploads/file?token=${encodeURIComponent(token)}`;
 }
