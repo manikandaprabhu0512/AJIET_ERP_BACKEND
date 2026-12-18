@@ -178,14 +178,7 @@ function validatePlan(data, syllabus, totalHours) {
         "The generated plan did not cover all five modules. Please generate again.",
         502,
       );
-    const methods = module.teachingMethods || syllabus.teachingMethods;
-    const teachingMode = /chalk\s*(?:and|&)\s*talk/i.test(methods)
-      ? "Chalk & Talk"
-      : /youtube|video/i.test(methods)
-        ? "Video Presentation"
-        : /lecture/i.test(methods)
-          ? "Lecture"
-          : "";
+    const teachingMode = "Chalk / Talk";
     return {
       hourNo: index + 1,
       sessionType: "Theory",

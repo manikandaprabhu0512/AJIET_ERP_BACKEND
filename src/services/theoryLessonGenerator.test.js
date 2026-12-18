@@ -36,7 +36,7 @@ test('40 total hours are generated in isolated module requests with server-owned
   assert.equal(requests.length, 5);
   assert.equal(result.entries.length, 40);
   assert.equal(result.entries[39].hourNo, 40);
-  assert.equal(result.entries[0].teachingMode, 'Chalk & Talk');
+  assert.equal(result.entries[0].teachingMode, 'Chalk / Talk');
   assert.equal(new Set(result.entries.map(row => row.moduleLabel)).size, 5);
   for (const [index, body] of requests.entries()) {
     const input = JSON.parse(body.messages[1].content);
@@ -132,7 +132,7 @@ test('compact provider response expands to the existing frontend lecture format'
   assert.equal(entries.length, 40);
   assert.equal(entries[39].hourNo, 40);
   assert.equal(entries[0].moduleTitle, 'Networking topic 1');
-  assert.equal(entries[0].teachingMode, 'Chalk & Talk');
+  assert.equal(entries[0].teachingMode, 'Chalk / Talk');
 });
 
 test('required lecture-key response omits repetitive quotations while preserving forty lectures', () => {

@@ -280,6 +280,68 @@ function resolveFacultyId(req) {
   return String(raw).trim().toUpperCase();
 }
 
+async function fetchFacultyAchievementsByFacultyId(facultyId) {
+  await ensureAchievementDocumentColumn('faculty_publications', 'year');
+  await ensureAchievementDocumentDataColumn('faculty_patents', 'certificate_name');
+  await ensureAchievementDocumentDataColumn('faculty_funding', 'document_name');
+  await ensureAchievementDocumentColumn('faculty_research', 'status');
+  await ensureAchievementDocumentDataColumn('faculty_awards', 'certificate_name');
+  await ensureUniversityResponsibilityTable();
+
+  const [pubs] = await db.query(
+    `SELECT * FROM faculty_publications WHERE UPPER(faculty_id) = ? ORDER BY id DESC`,
+    [facultyId]
+  );
+
+  const [patents] = await db.query(
+    `SELECT * FROM faculty_patents WHERE UPPER(faculty_id) = ? ORDER BY id DESC`,
+    [facultyId]
+  );
+
+  const [funding] = await db.query(
+    `SELECT * FROM faculty_funding WHERE UPPER(faculty_id) = ? ORDER BY id DESC`,
+    [facultyId]
+  );
+
+  const [research] = await db.query(
+    `SELECT * FROM faculty_research WHERE UPPER(faculty_id) = ? ORDER BY id DESC`,
+    [facultyId]
+  );
+
+  const [awards] = await db.query(
+    `SELECT * FROM faculty_awards WHERE UPPER(faculty_id) = ? ORDER BY id DESC`,
+    [facultyId]
+  );
+
+  const [workshops] = await db.query(
+    `SELECT * FROM faculty_workshops WHERE UPPER(faculty_id) = ? ORDER BY id DESC`,
+    [facultyId]
+  );
+
+  const [fdp] = await db.query(
+    `SELECT * FROM faculty_fdp WHERE UPPER(faculty_id) = ? ORDER BY id DESC`,
+    [facultyId]
+  );
+
+  const [universityResponsibilities] = await db.query(
+    `SELECT * FROM faculty_university_responsibilities WHERE UPPER(faculty_id) = ? ORDER BY id DESC`,
+    [facultyId]
+  );
+
+  return {
+    publications: pubs.map(formatPublication),
+    patents: patents.map(formatPatent),
+    funding: funding.map(formatFunding),
+    research: research.map(formatResearch),
+    awards: awards.map(formatAward),
+    workshops: workshops.map(formatWorkshop),
+    fdp: fdp.map(formatFdp),
+    universityResponsibilities: universityResponsibilities.map(formatUniversityResponsibility),
+  };
+}
+
+exports.fetchFacultyAchievementsByFacultyId = fetchFacultyAchievementsByFacultyId;
+
 // GET all achievements for a faculty
 exports.getFacultyAchievements = async (req, res) => {
   try {
@@ -288,64 +350,12 @@ exports.getFacultyAchievements = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Faculty ID is required.' });
     }
 
-    await ensureAchievementDocumentColumn('faculty_publications', 'year');
-    await ensureAchievementDocumentDataColumn('faculty_patents', 'certificate_name');
-    await ensureAchievementDocumentDataColumn('faculty_funding', 'document_name');
-    await ensureAchievementDocumentColumn('faculty_research', 'status');
-    await ensureAchievementDocumentDataColumn('faculty_awards', 'certificate_name');
-    await ensureUniversityResponsibilityTable();
-
-    const [pubs] = await db.query(
-      `SELECT * FROM faculty_publications WHERE UPPER(faculty_id) = ? ORDER BY id DESC`,
-      [facultyId]
-    );
-
-    const [patents] = await db.query(
-      `SELECT * FROM faculty_patents WHERE UPPER(faculty_id) = ? ORDER BY id DESC`,
-      [facultyId]
-    );
-
-    const [funding] = await db.query(
-      `SELECT * FROM faculty_funding WHERE UPPER(faculty_id) = ? ORDER BY id DESC`,
-      [facultyId]
-    );
-
-    const [research] = await db.query(
-      `SELECT * FROM faculty_research WHERE UPPER(faculty_id) = ? ORDER BY id DESC`,
-      [facultyId]
-    );
-
-    const [awards] = await db.query(
-      `SELECT * FROM faculty_awards WHERE UPPER(faculty_id) = ? ORDER BY id DESC`,
-      [facultyId]
-    );
-
-    const [workshops] = await db.query(
-      `SELECT * FROM faculty_workshops WHERE UPPER(faculty_id) = ? ORDER BY id DESC`,
-      [facultyId]
-    );
-
-    const [fdp] = await db.query(
-      `SELECT * FROM faculty_fdp WHERE UPPER(faculty_id) = ? ORDER BY id DESC`,
-      [facultyId]
-    );
-
-    const [universityResponsibilities] = await db.query(
-      `SELECT * FROM faculty_university_responsibilities WHERE UPPER(faculty_id) = ? ORDER BY id DESC`,
-      [facultyId]
-    );
+    const achievements = await fetchFacultyAchievementsByFacultyId(facultyId);
 
     return res.json({
       success: true,
       facultyId,
-      publications: pubs.map(formatPublication),
-      patents: patents.map(formatPatent),
-      funding: funding.map(formatFunding),
-      research: research.map(formatResearch),
-      awards: awards.map(formatAward),
-      workshops: workshops.map(formatWorkshop),
-      fdp: fdp.map(formatFdp),
-      universityResponsibilities: universityResponsibilities.map(formatUniversityResponsibility)
+      ...achievements,
     });
   } catch (error) {
     console.error('Error fetching faculty achievements:', error);

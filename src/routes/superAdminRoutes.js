@@ -18,5 +18,6 @@ router.put('/faculties/:id', superAdminController.updateFaculty);
 router.put('/hods/:id', superAdminController.updateHod);
 router.patch('/:role/:id/restrict', superAdminController.toggleRestrict);
 router.delete('/:role/:id', superAdminController.deleteAccount);
+router.patch('/settings/student-profile-edit', superAdminController.toggleStudentProfileEdit);
 
 module.exports = router;

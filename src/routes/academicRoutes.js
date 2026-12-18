@@ -19,6 +19,8 @@ const { requireFaculty, timetableUpload } = require('../middleware/timetableUplo
 const hodReportsController = require('../controllers/hodReportsController');
 const hodActivitiesController = require('../controllers/hodActivitiesController');
 const facultyLeaveController = require('../controllers/facultyLeaveController');
+const facultyEventsController = require('../controllers/facultyEventsController');
+const { optionalEventReportUpload } = require('../middleware/facultyEventUpload');
 
 // HOD & Department Endpoints
 router.get('/hod/leave-requests', verifyToken, facultyLeaveController.listHodLeaves);
@@ -30,6 +32,7 @@ router.get('/hod/reports/options', verifyToken, hodReportsController.getOptions)
 router.get('/hod/reports/:category', verifyToken, hodReportsController.getReport);
 router.get('/overview', academicController.getDepartmentOverview);
 router.get('/faculties', academicController.getFaculties);
+router.get('/hod/faculties/:facultyId/dossier', verifyToken, academicController.getHodFacultyDossier);
 router.get('/hod/students', verifyToken, academicController.getHodStudents);
 router.get('/hod/practical-batches', verifyToken, academicController.getHodPracticalBatches);
 router.post('/hod/practical-batches', verifyToken, academicController.createHodPracticalBatch);
@@ -54,6 +57,12 @@ router.post('/subject-allotments/bulk', verifyToken, require('../middleware/requ
 router.get('/faculty-leave-requests/colleagues', verifyToken, facultyLeaveController.listDepartmentColleagues);
 router.get('/faculty-leave-requests', verifyToken, facultyLeaveController.listFacultyLeaves);
 router.post('/faculty-leave-requests', verifyToken, facultyLeaveController.createFacultyLeave);
+router.get('/faculty-events', verifyToken, facultyEventsController.listFacultyEvents);
+router.post('/faculty-events', verifyToken, requireFaculty, optionalEventReportUpload, facultyEventsController.createFacultyEvent);
+router.put('/faculty-events/:id', verifyToken, requireFaculty, optionalEventReportUpload, facultyEventsController.updateFacultyEvent);
+router.delete('/faculty-events/:id', verifyToken, requireFaculty, facultyEventsController.deleteFacultyEvent);
+router.get('/faculty-event-departments', verifyToken, facultyEventsController.listEventDepartments);
+router.post('/faculty-event-departments', verifyToken, requireFaculty, facultyEventsController.addEventDepartment);
 router.get('/faculty-timetable', verifyToken, requireFaculty, facultyTimetableController.getTimetable);
 router.post('/faculty-timetable', verifyToken, requireFaculty, timetableUpload, facultyTimetableController.saveTimetable);
 router.get('/faculty-subjects', verifyToken, academicController.getFacultyAssignedSubjects);

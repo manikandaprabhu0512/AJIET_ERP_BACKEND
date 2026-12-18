@@ -53,14 +53,34 @@ function loadController() {
         hod_full_name: 'Ravindra K',
         hod_dial_code: '+91',
         hod_mobile: '9988776655',
-        hod_is_active: 1,
-        hod_completed_at: '2026-12-08',
-      },
-    ],
+      hod_is_active: 1,
+      hod_completed_at: '2026-12-08',
+    }],
+    settings: [],
   };
 
   const query = async (sql, params = []) => {
     if (sql.includes('SHOW COLUMNS FROM')) return [[{ Field: 'is_blocked' }]];
+    if (sql.includes('CREATE TABLE IF NOT EXISTS erp_system_settings')) return [[]];
+    if (sql.includes('CREATE TABLE IF NOT EXISTS student_edit_notice_reads')) return [[]];
+    if (sql.includes('FROM erp_system_settings')) {
+      const row = state.settings.find((s) => s.setting_key === params[0]);
+      return [row ? [row] : []];
+    }
+    if (sql.includes('INSERT INTO erp_system_settings')) {
+      const [setting_key, setting_value, version, updated_by] = params;
+      const existing = state.settings.find((s) => s.setting_key === setting_key);
+      const updated_at = new Date();
+      if (existing) {
+        existing.setting_value = setting_value;
+        existing.version = version;
+        existing.updated_by = updated_by;
+        existing.updated_at = updated_at;
+      } else {
+        state.settings.push({ setting_key, setting_value, version, updated_by, updated_at });
+      }
+      return [{ affectedRows: 1 }];
+    }
     if (sql.includes('SELECT dept_code, dept_name FROM departments')) {
       return [[
         { dept_code: 'EC', dept_name: 'Electronics & Communication Engineering' },
@@ -139,6 +159,9 @@ function loadController() {
       if (id === '../services/accountBlockSchema') {
         return require('../services/accountBlockSchema');
       }
+      if (id === '../services/studentEditPermission') {
+        return require('../services/studentEditPermission');
+      }
       return require(id);
     },
     mod,
@@ -209,4 +232,35 @@ test('updateStudent, toggleRestrict, and deleteAccount modify records cleanly', 
   );
   assert.equal(delRes.out.statusCode, 200);
   assert.equal(state.hods.length, 0);
+});
+
+test('toggleStudentProfileEdit updates permission flag and reflects in getDirectory', async () => {
+  const { ctrl } = loadController();
+
+  const initialDir = makeRes();
+  await ctrl.getDirectory({}, initialDir);
+  assert.equal(initialDir.out.statusCode, 200);
+  assert.equal(initialDir.out.body.studentProfileEditEnabled, false);
+
+  const enableRes = makeRes();
+  await ctrl.toggleStudentProfileEdit(
+    { user: { username: 'admin' }, body: { enabled: true } },
+    enableRes,
+  );
+  assert.equal(enableRes.out.statusCode, 200);
+  assert.equal(enableRes.out.body.enabled, true);
+  assert.equal(enableRes.out.body.meta.version, 1);
+
+  const enabledDir = makeRes();
+  await ctrl.getDirectory({}, enabledDir);
+  assert.equal(enabledDir.out.body.studentProfileEditEnabled, true);
+  assert.equal(enabledDir.out.body.studentProfileEditMeta.version, 1);
+
+  const disableRes = makeRes();
+  await ctrl.toggleStudentProfileEdit(
+    { user: { username: 'admin' }, body: { enabled: false } },
+    disableRes,
+  );
+  assert.equal(disableRes.out.statusCode, 200);
+  assert.equal(disableRes.out.body.enabled, false);
 });

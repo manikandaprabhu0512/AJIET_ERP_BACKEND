@@ -1,7 +1,8 @@
 const db = require('../config/db');
 const { getStudentBranchValues } = require('../services/departmentScope');
 const { withCertificateUrl } = require('../services/activityCertificates');
-const { facultyActivityTypes, facultyActivity, studentActivity } = require('../services/hodActivities');
+const { facultyEventActivity, studentActivity } = require('../services/hodActivities');
+const { ensureFacultyEventsTable } = require('../services/facultyEventsSchema');
 
 const textEqual = (a, b) => `CONVERT(${a} USING utf8mb4) COLLATE utf8mb4_unicode_ci = CONVERT(${b} USING utf8mb4) COLLATE utf8mb4_unicode_ci`;
 
@@ -65,19 +66,50 @@ exports.getFacultyActivities = async (req, res) => {
     if (!hod) return;
     let filters;
     try { filters = parseFilters(req.query); } catch (error) { return res.status(400).json({ message: error.message }); }
-    const category = filters.category || 'publications';
-    if (!Object.hasOwn(facultyActivityTypes, category)) return res.status(400).json({ message: 'Select a valid faculty activity category.' });
-    const type = facultyActivityTypes[category];
-    const from = `FROM ${type.table} a JOIN faculty f ON ${textEqual('f.faculty_id', 'a.faculty_id')}`;
-    const [years] = await db.query(`SELECT DISTINCT a.academic_year ${from} WHERE f.dept_code = ? ORDER BY a.academic_year DESC`, [hod.dept_code]);
+
+    await ensureFacultyEventsTable(db);
+
+    const from = `FROM faculty_events a JOIN faculty f ON ${textEqual('f.faculty_id', 'a.faculty_id')}`;
+    const [optionsRows] = await db.query(
+      `SELECT DISTINCT a.academic_year, a.category ${from} WHERE f.dept_code = ?`,
+      [hod.dept_code],
+    );
+
     const where = ['f.dept_code = ?'];
     const params = [hod.dept_code];
-    if (filters.academicYear) { where.push('a.academic_year = ?'); params.push(filters.academicYear); }
-    if (filters.search) { where.push('(UPPER(f.faculty_id) LIKE ? OR UPPER(f.name) LIKE ?)'); params.push(`%${filters.search.toUpperCase()}%`, `%${filters.search.toUpperCase()}%`); }
-    const result = await fetchPage(from, where, params, 'a.*, f.name AS faculty_name', filters);
+    if (filters.category) {
+      where.push('a.category = ?');
+      params.push(filters.category);
+    }
+    if (filters.academicYear) {
+      where.push('a.academic_year = ?');
+      params.push(filters.academicYear);
+    }
+    if (filters.search) {
+      where.push('(UPPER(a.faculty_id) LIKE ? OR UPPER(COALESCE(f.name, a.faculty_name)) LIKE ? OR UPPER(a.title) LIKE ?)');
+      const term = `%${filters.search.toUpperCase()}%`;
+      params.push(term, term, term);
+    }
+
+    const result = await fetchPage(
+      from,
+      where,
+      params,
+      `a.*, COALESCE(NULLIF(TRIM(a.faculty_name), ''), f.name) AS owner_name`,
+      filters,
+    );
+
+    const academicYears = [...new Set((optionsRows || []).map((row) => row.academic_year).filter(Boolean))]
+      .sort((a, b) => String(b).localeCompare(String(a)));
+    const categories = [...new Set((optionsRows || []).map((row) => row.category).filter(Boolean))]
+      .sort((a, b) => String(a).localeCompare(String(b)));
+
     res.set('Cache-Control', 'private, no-store');
-    return res.json({ records: result.rows.map((row) => facultyActivity(row, category)), pagination: result.pagination,
-      options: { academicYears: years.map((row) => row.academic_year).filter(Boolean), categories: Object.entries(facultyActivityTypes).map(([value, entry]) => ({ value, label: entry.label })) } });
+    return res.json({
+      records: result.rows.map(facultyEventActivity),
+      pagination: result.pagination,
+      options: { academicYears, categories },
+    });
   } catch (error) {
     console.error('HOD faculty activities failed:', error.code || error.message);
     return res.status(500).json({ message: 'Unable to load faculty activities.' });
